@@ -319,6 +319,50 @@ describe("define", () =>
         root.dispose();
     });
 
+    it("keeps the rows another view added to its children when its view's cleanup throws as it moves", () =>
+    {
+        let throwing = true;
+        const items = signal(["a"]);
+        define("zl-rows-throwing", {
+            props: [],
+            view: ({ children }) =>
+            {
+                onDispose(() =>
+                {
+                    if (throwing)
+                    {
+                        throwing = false;
+                        throw new Error("cleanup");
+                    }
+                });
+                return html`<ul>${children}</ul>`;
+            }
+        });
+        host = document.createElement("div");
+        document.body.append(host);
+        const root = render(html`<zl-rows-throwing>${each(items, (item) => item, (item) => html`<li>${item}</li>`)}</zl-rows-throwing>`, host);
+        const element = host.querySelector("zl-rows-throwing") as HTMLElement;
+        items.set(["a", "b"]);
+        const added = element.querySelectorAll("li")[1];
+        const failures: unknown[] = [];
+        const onError = (event: ErrorEvent): void =>
+        {
+            failures.push(event.message);
+            event.preventDefault();
+        };
+        window.addEventListener("error", onError);
+        const moved = document.createElement("section");
+        host.append(moved);
+        moved.append(element);
+        window.removeEventListener("error", onError);
+        expect(failures).toHaveLength(1);
+        expect(element.querySelector("ul")?.textContent).toBe("ab");
+        expect(element.querySelectorAll("li")[1]).toBe(added);
+        items.set(["a", "b", "c"]);
+        expect(element.querySelector("ul")?.textContent).toBe("abc");
+        root.dispose();
+    });
+
     it("shows the children a view binds directly under the element", () =>
     {
         define("zl-headed", { props: [], view: ({ children }) => html`<h2>Title</h2>${children}` });
@@ -847,6 +891,46 @@ describe("define", () =>
             delete (document as unknown as { removeEventListener?: unknown }).removeEventListener;
         }
         expect(listening.size).toBe(0);
+    });
+
+    it("takes back what the tag held, and shows it on the next connect, when its view's cleanup throws as it disconnects", () =>
+    {
+        let throwing = true;
+        define("zl-throwing-cleanup", {
+            props: [],
+            view: ({ children }) =>
+            {
+                onDispose(() =>
+                {
+                    if (throwing)
+                    {
+                        throw new Error("cleanup");
+                    }
+                });
+                return html`<div>${children}</div>`;
+            }
+        });
+        host = document.createElement("div");
+        host.innerHTML = "<zl-throwing-cleanup>Two <b>notes</b></zl-throwing-cleanup>";
+        document.body.append(host);
+        const element = host.firstElementChild as HTMLElement;
+        const bold = element.querySelector("b");
+        expect(element.querySelector("div")?.textContent).toBe("Two notes");
+        const failures: unknown[] = [];
+        const onError = (event: ErrorEvent): void =>
+        {
+            failures.push(event.message);
+            event.preventDefault();
+        };
+        window.addEventListener("error", onError);
+        element.remove();
+        window.removeEventListener("error", onError);
+        expect(failures).toHaveLength(1);
+        expect(element.querySelector("div")).toBeNull();
+        throwing = false;
+        host.append(element);
+        expect(element.querySelector("div")?.textContent).toBe("Two notes");
+        expect(element.querySelector("b")).toBe(bold);
     });
 
     it("ends the effects and cleanups its view registers when it disconnects", () =>

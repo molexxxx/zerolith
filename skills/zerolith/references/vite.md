@@ -33,7 +33,7 @@ export default defineConfig({
 | `include` | JavaScript and TypeScript modules | The module ids to rewrite, tested with path separators normalized to `/` |
 | `exclude` | Anything under `node_modules` | The ids to leave alone even when `include` matches |
 | `jsx` | `true` | Lowers JSX in `.jsx` and `.tsx` files; `false` leaves it to Vite's own transform |
-| `hot` | `true`, and `false` under Vitest | Rewrites modules for hot replacement in the dev server; an edit whose new view throws leaves the old view on the page and reports the error |
+| `hot` | `true`, and `false` under Vitest | Rewrites modules for hot replacement in the dev server; an edit whose new view throws leaves the old view on the page and reports the error, and an old view whose cleanup throws still gives way to the new one, with that error reported too |
 | `lint` | `true` | Warns about frozen reads and accessibility defects in templates |
 | `prepare` | `true` | Runs the template prepare pass in `vite build` |
 

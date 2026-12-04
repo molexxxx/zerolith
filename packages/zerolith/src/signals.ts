@@ -24,6 +24,10 @@ const HAS_ERROR = 16;
 const TRACKING = 32;
 /** Set on effects the dev tools create: what they create while running belongs to the dev tools too, and their runs are not announced. */
 const INTERNAL = 64;
+/** Set on bindings made inside a boundary: each run makes that boundary the current one again, so a binding the run makes belongs to it too. */
+const GUARDED = 128;
+/** Set on the effects that follow a signal another signal holds: one whose old content's cleanup throws as it runs again keeps running, as a binding does, so the page shows its new value. */
+const KEEPS = 256;
 
 /** Decides whether a new value counts as a change. */
 export type Equals<T> = (previous: T, next: T) => boolean;
@@ -699,7 +703,7 @@ abstract class Reaction implements Consumer, OwnerNode, Child
     {
         this.flags |= RUNNING;
         this.flags &= ~DISPOSED;
-        this.settle();
+        const kept = this.settle();
         prepareSources(this);
         batchDepth++;
         const previousConsumer = enter(this);
@@ -732,6 +736,25 @@ abstract class Reaction implements Consumer, OwnerNode, Child
         consumer = previousConsumer;
         owner = previousOwner;
         cleanupSources(this);
+        const threw = failed;
+        if (kept !== undefined)
+        {
+            failure = failed ? viewAndCleanup(failure, kept) : kept.error;
+            failed = true;
+        }
+        if (failed && looped(failure))
+        {
+            this.flags |= DISPOSED;
+        }
+        if (this.flags & DISPOSED)
+        {
+            const released = this.release();
+            if (released !== undefined)
+            {
+                failure = failed ? viewAndCleanup(failure, released) : released.error;
+                failed = true;
+            }
+        }
         if (failed && frames !== undefined)
         {
             const handler = frames.get(this)?.guard;
@@ -748,16 +771,8 @@ abstract class Reaction implements Consumer, OwnerNode, Child
                 }
             }
         }
+        this.failed = threw && failed;
         this.flags &= ~RUNNING;
-        this.failed = failed;
-        if (failed && failure instanceof ZerolithError && failure.diagnostic.code === "effect_loop")
-        {
-            this.flags |= DISPOSED;
-        }
-        if (this.flags & DISPOSED)
-        {
-            this.release();
-        }
         finish(failed, failure);
     }
 
@@ -779,8 +794,15 @@ abstract class Reaction implements Consumer, OwnerNode, Child
         }
     }
 
-    /** Disposes nested effects and scopes, then runs the cleanup the last run returned. */
-    private settle(): void
+    /**
+     * Disposes nested effects and scopes, then runs the cleanup the last run
+     * returned. When one throws as the reaction runs again, the error goes
+     * back to the run, which a binding finishes, so its new value shows,
+     * and any other reaction skips, disposed; the run then hands the error
+     * to the boundary around it or throws it. When one throws as the
+     * reaction is disposed, the error is thrown.
+     */
+    private settle(): Caught
     {
         const children = this.children;
         this.children = undefined;
@@ -788,7 +810,7 @@ abstract class Reaction implements Consumer, OwnerNode, Child
         this.cleanup = undefined;
         if (children === undefined && cleanup === undefined)
         {
-            return;
+            return undefined;
         }
         batchDepth++;
         const previous = consumer;
@@ -822,17 +844,22 @@ abstract class Reaction implements Consumer, OwnerNode, Child
                 }
             }
         }
-        if (failed)
-        {
-            this.flags &= ~RUNNING;
-            this.flags |= DISPOSED;
-            this.release();
-        }
         consumer = previous;
+        if (failed && this.flags & RUNNING)
+        {
+            if (!(this instanceof Binding || this.flags & KEEPS))
+            {
+                this.flags |= DISPOSED;
+            }
+            finish(false, undefined);
+            return { error: failure };
+        }
         finish(failed, failure);
+        return undefined;
     }
 
-    private release(): void
+    /** Lets go of the sources and disposes what the reaction owns; during a run, it returns what a cleanup threw for the run to throw once its batch ends. */
+    private release(): Caught
     {
         for (let edge = this.sources; edge !== undefined; edge = edge.nextSource)
         {
@@ -840,7 +867,7 @@ abstract class Reaction implements Consumer, OwnerNode, Child
         }
         this.forget();
         this.sources = undefined;
-        this.settle();
+        return this.settle();
     }
 }
 
@@ -905,6 +932,7 @@ class Binding extends Reaction
         if (frame?.guard !== undefined)
         {
             (frames as WeakMap<object, Frame>).set(this, frame);
+            this.flags |= GUARDED;
         }
     }
 
@@ -923,6 +951,11 @@ class Binding extends Reaction
             });
             return undefined;
         }
+        if (this.flags & GUARDED)
+        {
+            receiveWithin(this, source, sink);
+            return undefined;
+        }
         sink.receive(source.get());
         return undefined;
     }
@@ -931,6 +964,20 @@ class Binding extends Reaction
     {
         this.source = undefined;
         this.sink = undefined;
+    }
+}
+
+/** Writes a binding's value with the values provided around the binding when it was made, a boundary's among them, as the current ones, so what writing it makes, as an effect for a signal the value is, has the same boundary. Apart from the binding's own run, which a binding outside every boundary takes without a `try`. */
+function receiveWithin(binding: object, source: ReadableSignal<unknown>, sink: Sink): void
+{
+    const provided = recall(binding);
+    try
+    {
+        sink.receive(source.get());
+    }
+    finally
+    {
+        restore(provided);
     }
 }
 
@@ -1023,12 +1070,17 @@ export function effect(fn: EffectFunction): () => void
 
 /**
  * Starts an effect as `effect` does and returns the effect itself, which
- * the runtime's own bindings hold instead of a dispose function. Internal
- * to the runtime packages.
+ * the runtime's own bindings hold instead of a dispose function. With
+ * `keeps`, the effect keeps running when its old content's cleanup throws
+ * as it runs again, as a binding does. Internal to the runtime packages.
  */
-export function startEffect(fn: EffectFunction): Disposable
+export function startEffect(fn: EffectFunction, keeps?: boolean): Disposable
 {
     const node = new Effect(fn);
+    if (keeps)
+    {
+        node.flags |= KEEPS;
+    }
     trackNode(node, "effect", undefined, inspectEffect, fn);
     return start(node);
 }
@@ -1045,7 +1097,7 @@ export function startBinding(source: ReadableSignal<unknown>, sink: Sink): Dispo
     return start(node);
 }
 
-/** Runs a new reaction for the first time and gives it to the current owner. A reaction whose own function threw is disposed and the error rethrown; one whose first run only flushed another effect's error is kept, given to the owner, and the error rethrown. */
+/** Runs a new reaction for the first time and gives it to the current owner. */
 function start(node: Reaction): Disposable
 {
     try
@@ -1054,16 +1106,21 @@ function start(node: Reaction): Disposable
     }
     catch (error)
     {
-        if (node.failed)
-        {
-            node.dispose();
-            throw error;
-        }
-        adopt(node);
-        throw error;
+        throw failedStart(node, error);
     }
     adopt(node);
     return node;
+}
+
+/** The error to throw for a new reaction whose first run threw `error`. A reaction whose own function threw is disposed, and `error` joined by the error of a cleanup that threw as it went; one whose run only flushed another effect's error is kept and given to the owner. Kept apart from `start`, which runs for every effect and binding, so that one stays small. */
+function failedStart(node: Reaction, error: unknown): unknown
+{
+    if (!node.failed)
+    {
+        adopt(node);
+        return error;
+    }
+    return viewAndCleanup(error, settleAll([() => node.dispose()]));
 }
 
 /** Ends the batch a run, a settling, or `batch` opened, then throws what failed: the function's error, the flush's, or both as one `AggregateError`, so a flush error never hides the function's. */
@@ -1085,6 +1142,65 @@ function finish(failed: boolean, failure: unknown): void
     {
         throw failure;
     }
+}
+
+/** What a teardown caught and keeps until it has finished: the first error thrown, as an owner keeps the first its children throw. Internal to the runtime packages. */
+export type Caught = { readonly error: unknown } | undefined;
+
+/** Runs every step of a teardown, the next one too when one throws, and returns the first error caught, so a cleanup that throws cannot stop the rest, as `disposeAll` goes on past a child that throws. Internal to the runtime packages. */
+export function settleAll(steps: ReadonlyArray<() => void>): Caught
+{
+    let caught: Caught;
+    for (const step of steps)
+    {
+        try
+        {
+            step();
+        }
+        catch (error)
+        {
+            caught ??= { error };
+        }
+    }
+    return caught;
+}
+
+/** Throws what a teardown caught, if anything. Internal to the runtime packages. */
+export function rethrow(caught: Caught): void
+{
+    if (caught !== undefined)
+    {
+        throw caught.error;
+    }
+}
+
+/** The errors `viewAndCleanup` made, so a later cleanup's error joins one instead of wrapping it. */
+const joined: WeakSet<object> = new WeakSet();
+
+/** What to throw when a view threw and the teardown around it caught `cleanup`: both in one `AggregateError`, the view's error first, as `finish` reports a function and the effects its writes ran. A binding's new value counts as a view. Internal to the runtime packages. */
+export function viewAndCleanup(error: unknown, cleanup: Caught): unknown
+{
+    if (cleanup === undefined)
+    {
+        return error;
+    }
+    const errors: unknown[] = error instanceof AggregateError && joined.has(error) ? [...(error.errors as unknown[]), cleanup.error] : [error, cleanup.error];
+    const both = new AggregateError(errors, "zerolith: a view threw, and so did a cleanup", { cause: cleanup.error });
+    joined.add(both);
+    return both;
+}
+
+/** The error a view threw, out of the AggregateError `viewAndCleanup` joined it into with a cleanup's; any other error as it is. Internal to the runtime packages. */
+export function viewError(error: unknown): unknown
+{
+    return error instanceof AggregateError && joined.has(error) ? (error.errors as unknown[])[0] : error;
+}
+
+/** Whether a run failed with `effect_loop`, alone or as the view's error that `viewAndCleanup` joined with a cleanup's. */
+function looped(error: unknown): boolean
+{
+    const view = viewError(error);
+    return view instanceof ZerolithError && view.diagnostic.code === "effect_loop";
 }
 
 /** True for a promise or another thenable, which an effect function must not return. */
@@ -1217,8 +1333,7 @@ export function scope<T>(fn: () => T): Scope<T>
     }
     catch (error)
     {
-        handle.dispose();
-        throw error;
+        throw viewAndCleanup(error, settleAll([() => handle.dispose()]));
     }
     return { value, dispose: () => handle.dispose() };
 }

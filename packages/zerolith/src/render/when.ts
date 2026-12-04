@@ -4,7 +4,7 @@
  * and disposed when hidden.
  */
 import { fail } from "../diagnostics.js";
-import { type Owner, createOwner, onDispose, startEffect, untracked } from "../signals.js";
+import { type Owner, createOwner, onDispose, rethrow, settleAll, startEffect, untracked, viewAndCleanup } from "../signals.js";
 import { type Adopting, ChildPart, adopting } from "./instance.js";
 import { anchorBefore } from "./markers.js";
 import { type Controller, Directive, type Renderable, type View, read } from "./view.js";
@@ -66,12 +66,23 @@ class Conditional extends Directive
                 shown = next;
                 owner.run(() =>
                 {
-                    branch?.dispose();
+                    const cleanup = settleAll([() => branch?.dispose()]);
                     branch = createOwner(true);
-                    branch.run(() =>
+                    try
                     {
-                        inner.set(next ? this.whenTrue() : this.whenFalse?.());
-                    });
+                        branch.run(() =>
+                        {
+                            inner.set(next ? this.whenTrue() : this.whenFalse?.());
+                        });
+                    }
+                    catch (error)
+                    {
+                        const made = branch;
+                        branch = undefined;
+                        shown = undefined;
+                        throw viewAndCleanup(viewAndCleanup(error, cleanup), settleAll([() => made?.dispose(), () => inner.set(undefined)]));
+                    }
+                    rethrow(cleanup);
                 });
             });
         });

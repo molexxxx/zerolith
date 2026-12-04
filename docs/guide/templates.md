@@ -99,7 +99,11 @@ The row function receives the item as a signal, and, when it declares a second p
 > [!WARNING]
 > Keys must be unique and defined. A repeated key fails the render with `each_key_duplicate` and a missing one with `each_key_undefined`, rather than quietly showing the wrong row. An update that fails this way changes no row, so the list shows the last list it accepted until a valid one arrives.
 
-A row function that throws fails the update as well, with its own error. The rows that update had already made are taken out again and their effects stop, so the list holds the rows it held before, in the same order, and the next update starts from them. A row the update kept may already show its new item.
+When something in a row throws, the list stays whole:
+
+- A row function that throws fails the update with its own error. The rows that update had made are taken out again and their effects stop, every row it kept shows the item and the index it had, and the next update starts from there.
+- A row's `onDispose` cleanup that throws does not stop the list. An update, emptying the list, or the list going away still takes out every row it should, and then throws the first such error.
+- When a row function throws and a cleanup throws as the list takes that update's rows out again, both arrive in one `AggregateError`, the row function's error first.
 
 ### A list edited a row at a time
 
@@ -115,7 +119,7 @@ An edit made this way does no work in the list: no key is compared and no row is
 
 @include packages/zerolith/test/examples/guide.example.browser.test.ts#conditions
 
-A branch is built only when it first shows, and taken down when it hides, which stops the effects it started. A change that keeps the condition's truthiness, such as from one user name to another, keeps the branch as it is; the greeting above updates through its own `${user}` binding instead.
+A branch is built only when it first shows, and taken down when it hides, which stops the effects it started. A change that keeps the condition's truthiness, such as from one user name to another, keeps the branch as it is; the greeting above updates through its own `${user}` binding instead. A branch whose cleanup throws as it hides is still taken out and the other branch shown, and then the error is thrown. A branch that throws as it shows stops the effects it had started, and the branch it replaced leaves the page all the same; the next change of the condition builds the branch again.
 
 `when` reads its condition when it is a signal and takes any other value as it is.
 
@@ -128,8 +132,8 @@ A branch is built only when it first shows, and taken down when it hides, which 
 
 @include packages/zerolith/test/examples/guide.example.browser.test.ts#error-boundary
 
-- **What it catches.** A throw while the content renders, and later a throw from anything the content created, as it runs: a binding whose computed value throws, as `highest` does here, a branch `when` opens, a row `each` adds, or an effect. The error goes to the fallback in place of the code that changed the signal, and the rest of the page keeps running.
-- **What it leaves alone.** An event handler that throws throws to the browser, as any listener does, and an error outside every boundary reaches the code that caused it. A fallback that throws goes to the boundary around it.
+- **What it catches.** A throw while the content renders, and later a throw from anything the content created, as it runs: a binding whose computed value throws, as `highest` does here, a branch `when` opens, a row `each` adds, or an effect, its cleanup included. The error goes to the fallback in place of the code that changed the signal, and the rest of the page keeps running. A cleanup of the content that throws as the content goes is caught too, and only reported: the fallback gets the error that took the content down, and a retry shows the content again.
+- **What it leaves alone.** An event handler that throws throws to the browser, as any listener does, and an error outside every boundary reaches the code that caused it. A fallback that throws goes to the boundary around it, and so does a cleanup of the fallback that throws as a retry takes the fallback down. When the boundary itself goes with the view around it, a cleanup that throws reaches the code that took that view out.
 - **Every caught error still reaches you.** The boundary logs it with `console.error`, stack and all, in production too, and reports it as `boundary_caught` with what it means. It counts as handled, not as a crash: to send it to your error monitoring, call it in the fallback, which gets the error. On the server, a boundary whose content throws renders its fallback and logs the error the same way.
 
 ## Coming from React or Angular

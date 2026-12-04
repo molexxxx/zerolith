@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type Diagnostic, type HydrateResult, type Renderable, type Signal, boundary, computed, context, each, effect, html, hydrate, onDiagnostic, signal, unsafeHtml, when } from "zerolith";
+import { type Diagnostic, type HydrateResult, type Renderable, type Signal, boundary, computed, context, each, effect, html, hydrate, onDiagnostic, onDispose, signal, unsafeHtml, when } from "zerolith";
 import { renderToString } from "zerolith/ssr";
 import { withoutComments } from "./markup.js";
 
@@ -388,6 +388,120 @@ describe("hydrate", () =>
         result = hydrate(html`<span>fresh</span>`, host);
         expect(host.querySelector("span")?.textContent).toBe("fresh");
         expect(result.mismatches.map((m) => m.kind)).toEqual(["root"]);
+    });
+
+    it("leaves the container as it was, and reports both errors, when rendering in place of missing server markup fails and its cleanup throws too", () =>
+    {
+        host = document.createElement("div");
+        host.innerHTML = "<p>static</p>";
+        document.body.append(host);
+        let caught: unknown;
+        try
+        {
+            hydrate(() =>
+            {
+                onDispose(() =>
+                {
+                    throw new Error("cleanup");
+                });
+                throw new Error("view failed");
+            }, host);
+        }
+        catch (error)
+        {
+            caught = error;
+        }
+        expect(caught).toBeInstanceOf(AggregateError);
+        expect((caught as AggregateError).errors.map((error) => (error as Error).message)).toEqual(["view failed", "cleanup"]);
+        expect(host.innerHTML).toBe("<p>static</p>");
+    });
+
+    it("takes every adopted row out of the page when the root goes and a row's cleanup throws", () =>
+    {
+        const disposed: number[] = [];
+        let client = false;
+        const view = (): Renderable => html`<ul>${each(signal([1, 2, 3]), (item) => item, (item) =>
+        {
+            const id = item.get();
+            onDispose(() =>
+            {
+                if (client)
+                {
+                    disposed.push(id);
+                }
+                if (client && id === 2)
+                {
+                    throw new Error("cleanup 2");
+                }
+            });
+            return html`<li>${id}</li>`;
+        })}</ul>`;
+        host = document.createElement("div");
+        host.innerHTML = renderToString(view);
+        document.body.append(host);
+        client = true;
+        result = hydrate(view, host);
+        const el = host;
+        expect(el.querySelectorAll("li")).toHaveLength(3);
+        expect(() => result?.dispose()).toThrow("cleanup 2");
+        result = undefined;
+        expect(disposed.toSorted()).toEqual([1, 2, 3]);
+        expect(withoutComments(el.innerHTML)).toBe("");
+    });
+
+    it("shows the new value of an adopted signal another signal holds when the old value's cleanup throws, and keeps following it", () =>
+    {
+        let client = false;
+        const on = signal(true);
+        const view = (): Renderable =>
+        {
+            const list = each(signal([1, 2]), (item) => item, (item) =>
+            {
+                const id = item.get();
+                onDispose(() =>
+                {
+                    if (client && id === 1)
+                    {
+                        throw new Error("cleanup 1");
+                    }
+                });
+                return html`<li>${id}</li>`;
+            });
+            return html`<div>${signal<unknown>(computed(() => (on.get() ? html`<ul>${list}</ul>` : html`<p>none</p>`)))}</div>`;
+        };
+        host = document.createElement("div");
+        host.innerHTML = renderToString(view);
+        document.body.append(host);
+        client = true;
+        result = hydrate(view, host);
+        const shown = (): string => withoutComments((host as HTMLElement).querySelector("div")?.innerHTML ?? "");
+        expect(shown()).toBe("<ul><li>1</li><li>2</li></ul>");
+        expect(() => on.set(false)).toThrow("cleanup 1");
+        expect(shown()).toBe("<p>none</p>");
+        on.set(true);
+        expect(shown()).toBe("<ul><li>1</li><li>2</li></ul>");
+        expect(() => on.set(false)).toThrow("cleanup 1");
+        expect(shown()).toBe("<p>none</p>");
+    });
+
+    it("leaves the server's nodes of a row whose binding throws as it hydrates", () =>
+    {
+        let client = false;
+        const view = (): Renderable => html`<ul>${each(signal([1, 2, 3]), (item) => item, (item) => html`<li>${computed(() =>
+        {
+            if (client && item.get() === 2)
+            {
+                throw new Error("bad row");
+            }
+            return item.get();
+        })}</li>`)}</ul>`;
+        host = document.createElement("div");
+        host.innerHTML = renderToString(view);
+        document.body.append(host);
+        client = true;
+        const el = host;
+        expect(() => hydrate(view, el)).toThrow("bad row");
+        expect(withoutComments(el.innerHTML)).toBe("<ul><li>1</li><li>2</li><li>3</li></ul>");
     });
 
     it("disposes everything it bound", () =>

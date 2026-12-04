@@ -628,6 +628,87 @@ describe("scope", () =>
         handle.dispose();
     });
 
+    it("disposes an effect whose own cleanup throws as it runs again, and throws the error to the code that wrote the signal", () =>
+    {
+        const trigger = signal(0);
+        const runs = vi.fn(() =>
+        {
+            trigger.get();
+            return () => { throw new Error("cleanup failed"); };
+        });
+        const handle = scope(() =>
+        {
+            effect(runs);
+        });
+        expect(() => trigger.set(1)).toThrow("cleanup failed");
+        trigger.set(2);
+        expect(runs).toHaveBeenCalledTimes(1);
+        expect(() => handle.dispose()).not.toThrow();
+    });
+
+    it("throws a scope function's error and its cleanup's together, the function's first, when both throw", () =>
+    {
+        let caught: unknown;
+        try
+        {
+            scope(() =>
+            {
+                onDispose(() => { throw new Error("cleanup"); });
+                throw new Error("function");
+            });
+        }
+        catch (error)
+        {
+            caught = error;
+        }
+        expect(caught).toBeInstanceOf(AggregateError);
+        expect((caught as AggregateError).errors.map((error) => (error as Error).message)).toEqual(["function", "cleanup"]);
+    });
+
+    it("throws an effect's first-run error and the cleanup error of what that run created together, the effect's first", () =>
+    {
+        const a = signal(0);
+        const childRuns = vi.fn(() => { a.get(); });
+        let caught: unknown;
+        try
+        {
+            effect(() =>
+            {
+                effect(childRuns);
+                onDispose(() => { throw new Error("cleanup"); });
+                throw new Error("first run");
+            });
+        }
+        catch (error)
+        {
+            caught = error;
+        }
+        expect(caught).toBeInstanceOf(AggregateError);
+        expect((caught as AggregateError).errors.map((error) => (error as Error).message)).toEqual(["first run", "cleanup"]);
+        a.set(1);
+        expect(childRuns).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps later writes flowing when an effect disposes itself as it runs and a cleanup throws as it goes", () =>
+    {
+        const x = signal(0);
+        const y = signal(0);
+        const seen: number[] = [];
+        const stop = effect(() =>
+        {
+            if (x.get() > 0)
+            {
+                onDispose(() => { throw new Error("cleanup"); });
+                stop();
+            }
+        });
+        const other = effect(() => { seen.push(y.get()); });
+        expect(() => x.set(1)).toThrow("cleanup");
+        y.set(1);
+        expect(seen).toEqual([0, 1]);
+        other();
+    });
+
     it("does not run an effect again that its own cleanup disposed", () =>
     {
         const trigger = signal(0);

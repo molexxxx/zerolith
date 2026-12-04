@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type View, html, signal } from "zerolith";
+import { type View, html, onDispose, signal } from "zerolith";
 import { type HotContext, accept, component, hydrate, render, save } from "@zerolith/vite/runtime";
 
 let host: HTMLElement;
@@ -121,6 +121,67 @@ describe("roots", () =>
         accept();
         expect(renders).toBe(3);
         expect(host.querySelector("[data-count]")?.textContent).toBe("0");
+    });
+
+    it("keeps the new view when the old root's cleanup throws on accept, and reports the error", () =>
+    {
+        const reported = vi.fn();
+        vi.stubGlobal("reportError", reported);
+        try
+        {
+            let version = "first";
+            const root = render(() =>
+            {
+                const shown = version;
+                onDispose(() =>
+                {
+                    if (shown === "first")
+                    {
+                        throw new Error("cleanup");
+                    }
+                });
+                return html`<p>${shown}</p>`;
+            }, host);
+            save();
+            version = "second";
+            accept();
+            expect(Array.from(host.querySelectorAll("p"), (p) => p.textContent)).toEqual(["second"]);
+            expect((reported.mock.calls[0]?.[0] as Error | undefined)?.message).toBe("cleanup");
+            version = "third";
+            accept();
+            expect(Array.from(host.querySelectorAll("p"), (p) => p.textContent)).toEqual(["third"]);
+            root.dispose();
+            expect(host.textContent).toBe("");
+        }
+        finally
+        {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it("replaces a root whose cleanup throws when the same call mounts again, and reports the error", () =>
+    {
+        const reported = vi.fn();
+        vi.stubGlobal("reportError", reported);
+        try
+        {
+            render(() =>
+            {
+                onDispose(() =>
+                {
+                    throw new Error("cleanup");
+                });
+                return html`<p>one</p>`;
+            }, host);
+            const root = render(() => html`<p>two</p>`, host);
+            expect(Array.from(host.querySelectorAll("p"), (p) => p.textContent)).toEqual(["two"]);
+            expect((reported.mock.calls[0]?.[0] as Error | undefined)?.message).toBe("cleanup");
+            root.dispose();
+        }
+        finally
+        {
+            vi.unstubAllGlobals();
+        }
     });
 
     it("forgets a disposed root", () =>

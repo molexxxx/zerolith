@@ -6,7 +6,7 @@
  * zerolith view, so scoped styles and design tokens apply unchanged.
  */
 import { type Renderable, type Root, hasServerMarkup, hydrate, render, slotOf, watchSlot } from "./render.js";
-import { type ReadableSignal, type Signal, recall, remember, restore, signal, untracked } from "./signals.js";
+import { type ReadableSignal, type Signal, recall, remember, restore, rethrow, settleAll, signal, untracked } from "./signals.js";
 
 /** The signals an element's view receives: one per declared prop, and `children`, what the tag held, unless a prop takes that name. */
 export type ElementProps<Props extends readonly string[]> = { readonly [K in Props[number]]: ReadableSignal<unknown> } & { readonly children: ReadableSignal<readonly Node[]> };
@@ -301,9 +301,11 @@ export function define<const Props extends readonly string[]>(name: string, opti
                 return;
             }
             const held = standing(untracked(() => children.get()) as readonly Node[], this);
-            root.dispose();
-            release(this, held);
-            children.set(held);
+            rethrow(settleAll([() => root.dispose(), () =>
+            {
+                release(this, held);
+                children.set(held);
+            }]));
         }
     }
     for (const prop of new Set(props))

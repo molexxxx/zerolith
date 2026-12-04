@@ -195,7 +195,7 @@ function adoptChild(part: ChildPart, value: unknown, cursor: ChildNode): void
             {
                 part.apply(current);
             }
-        });
+        }, true);
         return;
     }
     if (typeof value === "object" && Symbol.iterator in value)

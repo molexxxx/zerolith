@@ -75,6 +75,44 @@ function comments(node: Node): Comment[]
     return found;
 }
 
+/** A list of items whose rows show their names and log their ids as they are disposed; the rows whose ids `failing` holds throw from their cleanup. */
+function loggedList(items: ReadableSignal<ReadonlyArray<{ id: number; name: string }>>, failing: ReadonlySet<number>, disposed: number[]): View
+{
+    return each(items, (item) => item.id, (item) =>
+    {
+        const { id } = item.get();
+        onDispose(() =>
+        {
+            disposed.push(id);
+            if (failing.has(id))
+            {
+                throw new Error(`cleanup ${id}`);
+            }
+        });
+        return html`<li>${computed(() => item.get().name)}</li>`;
+    });
+}
+
+/** The error `fn` throws. */
+function thrown(fn: () => void): unknown
+{
+    try
+    {
+        fn();
+    }
+    catch (error)
+    {
+        return error;
+    }
+    throw new Error("nothing was thrown");
+}
+
+/** The messages an AggregateError holds, or the message of any other error. */
+function messages(error: unknown): string[]
+{
+    return error instanceof AggregateError ? error.errors.map((item) => (item as Error).message) : [(error as Error).message];
+}
+
 afterEach(() =>
 {
     root?.dispose();
@@ -478,6 +516,25 @@ describe("attribute bindings", () =>
         expect(container.innerHTML).toBe("<p>kept</p>");
     });
 
+    it("leaves the container as it was, and reports both errors, when a failed render's cleanup throws too", () =>
+    {
+        const container = document.createElement("div");
+        host = container;
+        container.innerHTML = "<p>kept</p>";
+        document.body.append(container);
+        const caught = thrown(() => render(() =>
+        {
+            onDispose(() =>
+            {
+                throw new Error("cleanup");
+            });
+            throw new Error("view failed");
+        }, container));
+        expect(caught).toBeInstanceOf(AggregateError);
+        expect(messages(caught)).toEqual(["view failed", "cleanup"]);
+        expect(container.innerHTML).toBe("<p>kept</p>");
+    });
+
     it("refuses a function as the items of each", () =>
     {
         expect(() => each((() => []) as never, (item: number) => item, () => html`<li></li>`)).toThrow(/each_items_function/);
@@ -766,6 +823,348 @@ describe("boundary", () =>
     });
 });
 
+describe("boundary when a cleanup throws", () =>
+{
+    it("disposes an effect inside it that loops, whose error then reaches the code that wrote the signal", () =>
+    {
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        const count = signal(0);
+        let runs = 0;
+        mount(html`<div>${boundary(() =>
+        {
+            effect(() =>
+            {
+                runs++;
+                const value = count.get();
+                if (value > 0)
+                {
+                    count.set(value + 1);
+                }
+            });
+            return html`<p>content</p>`;
+        }, () => html`<b>fallback</b>`)}</div>`);
+        expect(() => count.set(1)).toThrow("effect_loop");
+        const before = runs;
+        count.set(-5);
+        expect(runs).toBe(before);
+    });
+
+    it("takes what a binding throws when an update made it for a signal another signal holds", () =>
+    {
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        const broken = signal(false);
+        const second = computed(() =>
+        {
+            if (broken.get())
+            {
+                throw new Error("second broke");
+            }
+            return "second";
+        });
+        const outer = signal<unknown>(signal("first"));
+        const el = mount(html`<div>${boundary(() => html`<p>${outer}</p>`, (error) => html`<b>${(error as Error).message}</b>`)}</div>`);
+        expect(el.textContent).toBe("first");
+        outer.set(second);
+        expect(el.textContent).toBe("second");
+        expect(() => broken.set(true)).not.toThrow();
+        expect(withoutComments((el.querySelector("div") as Element).innerHTML)).toBe("<b>second broke</b>");
+    });
+
+    it("hands the boundary around it the error of a cleanup that throws as an effect disposes itself while it runs", () =>
+    {
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        const done = signal(false);
+        const el = mount(html`<div>${boundary(() =>
+        {
+            const stop = effect(() =>
+            {
+                if (done.get())
+                {
+                    onDispose(() =>
+                    {
+                        throw new Error("released");
+                    });
+                    stop();
+                }
+            });
+            return html`<p>content</p>`;
+        }, (error) => html`<b>${(error as Error).message}</b>`)}</div>`);
+        expect(() => done.set(true)).not.toThrow();
+        expect(withoutComments((el.querySelector("div") as Element).innerHTML)).toBe("<b>released</b>");
+    });
+
+    it("hands its fallback the error a binding's new value threw, not the AggregateError its old value's cleanup joined it into, and names that error in its report", () =>
+    {
+        class ChartError extends Error
+        {
+        }
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        const reported: unknown[] = [];
+        const stop = onDiagnostic((found) =>
+        {
+            if (found.code === "boundary_caught")
+            {
+                reported.push(found.args?.["message"]);
+            }
+        });
+        const bad = signal(false);
+        const el = mount(html`<div>${boundary(() => html`<section>${computed(() =>
+        {
+            if (bad.get())
+            {
+                throw new ChartError("chart");
+            }
+            return html`<p>${computed(() =>
+            {
+                onDispose(() =>
+                {
+                    throw new Error("cleanup");
+                });
+                return "ok";
+            })}</p>`;
+        })}</section>`, (error) => html`<b>${error instanceof ChartError ? error.message : "other"}</b>`)}</div>`);
+        expect(() => bad.set(true)).not.toThrow();
+        expect(withoutComments((el.querySelector("div") as Element).innerHTML)).toBe("<b>chart</b>");
+        expect(reported).toEqual(["chart"]);
+        stop();
+    });
+
+    it("shows its content again on a retry when the fallback's cleanup throws, and reports the error", () =>
+    {
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        let ready = false;
+        let again: (() => void) | undefined;
+        const el = mount(html`<div>${boundary(() =>
+        {
+            if (!ready)
+            {
+                throw new Error("not ready");
+            }
+            return html`<p>content</p>`;
+        }, (_error, retry) =>
+        {
+            again = retry;
+            onDispose(() =>
+            {
+                throw new Error("fallback cleanup");
+            });
+            return html`<p>fallback</p>`;
+        })}</div>`);
+        expect(withoutComments((el.querySelector("div") as Element).innerHTML)).toBe("<p>fallback</p>");
+        ready = true;
+        expect(() => again?.()).toThrow("fallback cleanup");
+        expect(withoutComments((el.querySelector("div") as Element).innerHTML)).toBe("<p>content</p>");
+    });
+
+    it("shows its fallback for a retry whose content throws after registering a cleanup that throws too, and reports the cleanup's error itself", () =>
+    {
+        const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        let attempt = 0;
+        let again: (() => void) | undefined;
+        const el = mount(html`<div>${boundary(() =>
+        {
+            attempt++;
+            if (attempt === 2)
+            {
+                onDispose(() =>
+                {
+                    throw new Error("content cleanup");
+                });
+            }
+            throw new Error(`attempt ${attempt}`);
+        }, (error, retry) =>
+        {
+            again = retry;
+            return html`<p>${(error as Error).message}</p>`;
+        })}</div>`);
+        expect(withoutComments((el.querySelector("div") as Element).innerHTML)).toBe("<p>attempt 1</p>");
+        expect(() => again?.()).not.toThrow();
+        expect(withoutComments((el.querySelector("div") as Element).innerHTML)).toBe("<p>attempt 2</p>");
+        expect(logged.mock.calls.map(([error]) => (error as Error).message)).toEqual(["attempt 1", "attempt 2", "content cleanup"]);
+    });
+});
+
+describe("boundary when its fallback throws", () =>
+{
+    it("passes on both errors when a retry's fallback throws and the fallback before it threw from its cleanup", () =>
+    {
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        let attempt = 0;
+        let again: (() => void) | undefined;
+        mount(html`<div>${boundary(() =>
+        {
+            attempt++;
+            throw new Error(`attempt ${attempt}`);
+        }, (error, retry) =>
+        {
+            again = retry;
+            if ((error as Error).message === "attempt 2")
+            {
+                throw new Error("fallback failed");
+            }
+            onDispose(() =>
+            {
+                throw new Error("fallback cleanup");
+            });
+            return html`<p>${(error as Error).message}</p>`;
+        })}</div>`);
+        const caught = thrown(() => again?.());
+        expect(caught).toBeInstanceOf(AggregateError);
+        expect(messages(caught)).toEqual(["fallback failed", "fallback cleanup"]);
+    });
+
+    it("shows the new value of a signal bound in a page when the old value's cleanup throws, and keeps following the signal", () =>
+    {
+        const disposed: number[] = [];
+        const on = signal(true);
+        const items = signal([{ id: 1, name: "a" }, { id: 2, name: "b" }]);
+        const list = loggedList(items, new Set([1]), disposed);
+        const el = mount(html`<div>${computed(() => (on.get() ? html`<ul>${list}</ul>` : html`<p>none</p>`))}</div>`);
+        const shown = (): string => withoutComments((el.querySelector("div") as Element).innerHTML);
+        expect(el.querySelectorAll("li")).toHaveLength(2);
+        expect(() => on.set(false)).toThrow("cleanup 1");
+        expect(disposed.toSorted()).toEqual([1, 2]);
+        expect(shown()).toBe("<p>none</p>");
+        on.set(true);
+        expect(shown()).toBe("<ul><li>a</li><li>b</li></ul>");
+        items.set([{ id: 1, name: "a" }, { id: 2, name: "B" }]);
+        expect(shown()).toBe("<ul><li>a</li><li>B</li></ul>");
+        expect(() => on.set(false)).toThrow("cleanup 1");
+        expect(shown()).toBe("<p>none</p>");
+    });
+
+    it("shows the new value of a signal another signal holds when the old value's cleanup throws, and keeps following it", () =>
+    {
+        const disposed: number[] = [];
+        const on = signal(true);
+        const items = signal([{ id: 1, name: "a" }, { id: 2, name: "b" }]);
+        const list = loggedList(items, new Set([1]), disposed);
+        const inner = computed(() => (on.get() ? html`<ul>${list}</ul>` : html`<p>none</p>`));
+        const el = mount(html`<div>${signal<unknown>(inner)}</div>`);
+        const shown = (): string => withoutComments((el.querySelector("div") as Element).innerHTML);
+        expect(el.querySelectorAll("li")).toHaveLength(2);
+        expect(() => on.set(false)).toThrow("cleanup 1");
+        expect(disposed.toSorted()).toEqual([1, 2]);
+        expect(shown()).toBe("<p>none</p>");
+        on.set(true);
+        expect(shown()).toBe("<ul><li>a</li><li>b</li></ul>");
+        expect(() => on.set(false)).toThrow("cleanup 1");
+        expect(shown()).toBe("<p>none</p>");
+    });
+
+    it("disposes a signal binding that loops when its old value's cleanup throws on every run", () =>
+    {
+        const go = signal(false);
+        const count = signal(0);
+        let runs = 0;
+        mount(html`<div>${computed(() =>
+        {
+            const n = count.get();
+            const writing = go.get();
+            runs++;
+            return html`<p>${each(signal([n]), (item) => item, () =>
+            {
+                onDispose(() =>
+                {
+                    throw new Error("cleanup");
+                });
+                if (writing)
+                {
+                    effect(() =>
+                    {
+                        count.set(n + 1);
+                    });
+                }
+                return html`<i>${n}</i>`;
+            })}</p>`;
+        })}</div>`);
+        expect(() => go.set(true)).toThrow();
+        const before = runs;
+        expect(() => count.set(-1)).not.toThrow();
+        expect(runs).toBe(before);
+    });
+
+    it("throws a signal binding's new value error and its old value's cleanup error together, the new value's first, and keeps following the signal", () =>
+    {
+        const step = signal(0);
+        const el = mount(html`<div>${computed(() =>
+        {
+            const at = step.get();
+            if (at === 1)
+            {
+                throw new Error("new value");
+            }
+            return html`<p>${computed(() =>
+            {
+                onDispose(() =>
+                {
+                    if (at === 0)
+                    {
+                        throw new Error("old cleanup");
+                    }
+                });
+                return String(at);
+            })}</p>`;
+        })}</div>`);
+        const shown = (): string => withoutComments((el.querySelector("div") as Element).innerHTML);
+        expect(shown()).toBe("<p>0</p>");
+        const caught = thrown(() => step.set(1));
+        expect(caught).toBeInstanceOf(AggregateError);
+        expect(messages(caught)).toEqual(["new value", "old cleanup"]);
+        step.set(2);
+        expect(shown()).toBe("<p>2</p>");
+    });
+
+    it("hands a signal binding's cleanup error to the boundary around it, which shows its fallback", () =>
+    {
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        const on = signal(true);
+        const el = mount(html`<div>${boundary(() => html`<section>${computed(() =>
+        {
+            if (on.get())
+            {
+                return html`<p>${computed(() =>
+                {
+                    onDispose(() =>
+                    {
+                        throw new Error("cleanup");
+                    });
+                    return "on";
+                })}</p>`;
+            }
+            return "off";
+        })}</section>`, (error) => html`<b>${(error as Error).message}</b>`)}</div>`);
+        expect(withoutComments((el.querySelector("div") as Element).innerHTML)).toBe("<section><p>on</p></section>");
+        expect(() => on.set(false)).not.toThrow();
+        expect(withoutComments((el.querySelector("div") as Element).innerHTML)).toBe("<b>cleanup</b>");
+    });
+
+    it("hands the error of an effect's cleanup, thrown as the effect runs again, to the boundary around it, which shows its fallback", () =>
+    {
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        const count = signal(0);
+        const runs: number[] = [];
+        const el = mount(html`<div>${boundary(() =>
+        {
+            effect(() =>
+            {
+                runs.push(count.get());
+                return () =>
+                {
+                    throw new Error("effect cleanup");
+                };
+            });
+            return html`<p>content</p>`;
+        }, (error) => html`<b>${(error as Error).message}</b>`)}</div>`);
+        expect(withoutComments((el.querySelector("div") as Element).innerHTML)).toBe("<p>content</p>");
+        expect(() => count.set(1)).not.toThrow();
+        expect(withoutComments((el.querySelector("div") as Element).innerHTML)).toBe("<b>effect cleanup</b>");
+        expect(runs).toEqual([0]);
+        count.set(2);
+        expect(runs).toEqual([0]);
+    });
+});
+
 describe("context", () =>
 {
     it("reaches components that each and when create after provide returns, as rows are added and branches open", () =>
@@ -795,6 +1194,31 @@ describe("context", () =>
 
 describe("each", () =>
 {
+    it("takes out the rows an update made when giving the rows it keeps their values fails", () =>
+    {
+        const created: number[] = [];
+        const disposed: number[] = [];
+        const items = signal([{ id: 0, n: 0 }, { id: 1, n: 0 }]);
+        const el = mount(html`<ul>${each(items, (item) => item.id, (item) =>
+        {
+            const { id } = item.get();
+            created.push(id);
+            onDispose(() =>
+            {
+                disposed.push(id);
+            });
+            return html`<li>${id}</li>`;
+        })}</ul>`);
+        expect(() => effect(() =>
+        {
+            const list = items.get();
+            const last = list[list.length - 1] as { id: number; n: number };
+            items.set([{ id: 0, n: last.n + 1 }, { id: last.id + 1, n: last.n + 1 }]);
+        })).toThrow();
+        const shown = Array.from(el.querySelectorAll("li"), (li) => Number(li.textContent));
+        expect(created.filter((id) => !disposed.includes(id)).toSorted((a, b) => a - b)).toEqual(shown.toSorted((a, b) => a - b));
+    });
+
     interface Item
     {
         id: number;
@@ -1177,6 +1601,208 @@ describe("each", () =>
         expect(ticked()).toEqual([6]);
     });
 
+    it("leaves every row it keeps with its value and index when a row the update creates throws", () =>
+    {
+        const items = signal<Item[]>([{ id: 1, name: "a" }, { id: 2, name: "b" }, { id: 3, name: "c" }]);
+        const list = mount(html`<ul>${each(items, (item) => item.id, (item, index) =>
+        {
+            if (item.get().name === "bad")
+            {
+                throw new Error("bad row");
+            }
+            return html`<li data-index=${index}>${computed(() => item.get().name)}</li>`;
+        })}</ul>`);
+        const shown = (): string[] => [...list.querySelectorAll("li")].map((row) => `${row.getAttribute("data-index")} ${row.textContent}`);
+        const before = ["0 a", "1 b", "2 c"];
+        expect(shown()).toEqual(before);
+        expect(() => items.set([{ id: 1, name: "A" }, { id: 4, name: "bad" }, { id: 2, name: "B" }, { id: 3, name: "C" }])).toThrow("bad row");
+        expect(shown()).toEqual(before);
+        expect(() => items.set([{ id: 3, name: "C" }, { id: 4, name: "bad" }, { id: 1, name: "A" }, { id: 2, name: "B" }])).toThrow("bad row");
+        expect(shown()).toEqual(before);
+        items.set([{ id: 1, name: "a" }, { id: 2, name: "b" }, { id: 3, name: "c" }]);
+        expect(shown()).toEqual(before);
+        items.set([{ id: 3, name: "C" }, { id: 1, name: "A" }, { id: 2, name: "B" }]);
+        expect(shown()).toEqual(["0 C", "1 A", "2 B"]);
+    });
+
+    it("removes every row an update drops when a row's cleanup throws, and goes on from the rows it shows", () =>
+    {
+        const disposed: number[] = [];
+        const items = signal<Item[]>([{ id: 1, name: "a" }, { id: 2, name: "b" }, { id: 3, name: "c" }, { id: 4, name: "d" }, { id: 5, name: "e" }]);
+        const list = mount(html`<ul>${loggedList(items, new Set([2, 3]), disposed)}</ul>`);
+        const shown = (): string[] => [...list.querySelectorAll("li")].map((row) => row.textContent ?? "");
+        expect(() => items.set([{ id: 1, name: "a" }, { id: 5, name: "e" }])).toThrow("cleanup 2");
+        expect(disposed).toEqual([2, 3, 4]);
+        expect(shown()).toEqual(["a", "e"]);
+        items.set([{ id: 1, name: "a" }, { id: 4, name: "d" }, { id: 5, name: "e" }]);
+        expect(shown()).toEqual(["a", "d", "e"]);
+    });
+
+    it("clears every row when a row's cleanup throws, whether or not the list holds all of its parent", () =>
+    {
+        const views = [
+            (list: View): Renderable => html`<ul>${list}</ul>`,
+            (list: View): Renderable => html`<ul><li>lead</li>${list}</ul>`
+        ];
+        for (const view of views)
+        {
+            const disposed: number[] = [];
+            const items = signal<Item[]>([{ id: 1, name: "a" }, { id: 2, name: "b" }, { id: 3, name: "c" }]);
+            const el = mount(view(loggedList(items, new Set([2]), disposed)));
+            const shown = (): string[] => [...el.querySelectorAll("li")].map((row) => row.textContent ?? "");
+            const lead = shown().slice(0, -3);
+            expect(() => items.set([])).toThrow("cleanup 2");
+            expect(disposed.toSorted()).toEqual([1, 2, 3]);
+            expect(shown()).toEqual(lead);
+            items.set([{ id: 1, name: "A" }, { id: 4, name: "d" }]);
+            expect(shown()).toEqual([...lead, "A", "d"]);
+            root?.dispose();
+            root = undefined;
+            el.remove();
+            host = undefined;
+        }
+    });
+
+    it("puts an update's new rows in and takes the dropped ones out when a dropped row's cleanup throws", () =>
+    {
+        const disposed: number[] = [];
+        const items = signal<Item[]>([{ id: 1, name: "a" }, { id: 2, name: "b" }, { id: 3, name: "c" }, { id: 4, name: "d" }]);
+        const list = mount(html`<ul>${loggedList(items, new Set([2]), disposed)}</ul>`);
+        const shown = (): string[] => [...list.querySelectorAll("li")].map((row) => row.textContent ?? "");
+        expect(() => items.set([{ id: 4, name: "d" }, { id: 1, name: "a" }, { id: 9, name: "i" }])).toThrow("cleanup 2");
+        expect(disposed).toEqual([2, 3]);
+        expect(shown()).toEqual(["d", "a", "i"]);
+        items.set([{ id: 1, name: "a" }, { id: 9, name: "I" }, { id: 4, name: "d" }]);
+        expect(shown()).toEqual(["a", "I", "d"]);
+        items.set([{ id: 2, name: "b" }, { id: 5, name: "e" }]);
+        disposed.length = 0;
+        expect(() => items.set([{ id: 7, name: "g" }, { id: 8, name: "h" }])).toThrow("cleanup 2");
+        expect(disposed.toSorted()).toEqual([2, 5]);
+        expect(shown()).toEqual(["g", "h"]);
+        items.set([{ id: 8, name: "H" }, { id: 7, name: "G" }]);
+        expect(shown()).toEqual(["H", "G"]);
+    });
+
+    it("reports both errors, and leaves the rows as they were, when a row's view throws and so does the cleanup of a row the update had made", () =>
+    {
+        const disposed: number[] = [];
+        const items = signal<Item[]>([{ id: 1, name: "a" }]);
+        const list = mount(html`<ul>${each(items, (item) => item.id, (item) =>
+        {
+            const { id, name } = item.get();
+            if (name === "bad")
+            {
+                throw new Error("bad row");
+            }
+            onDispose(() =>
+            {
+                disposed.push(id);
+                if (id === 2)
+                {
+                    throw new Error("cleanup 2");
+                }
+            });
+            return html`<li>${computed(() => item.get().name)}</li>`;
+        })}</ul>`);
+        const updates: Item[][] = [
+            [{ id: 1, name: "a" }, { id: 2, name: "b" }, { id: 3, name: "bad" }],
+            [{ id: 2, name: "b" }, { id: 3, name: "bad" }]
+        ];
+        for (const update of updates)
+        {
+            disposed.length = 0;
+            const caught = thrown(() => items.set(update));
+            expect(caught).toBeInstanceOf(AggregateError);
+            expect(messages(caught)).toEqual(["bad row", "cleanup 2"]);
+            expect(disposed).toEqual([2]);
+            expect(withoutComments((list.querySelector("ul") as Element).innerHTML)).toBe("<li>a</li>");
+        }
+    });
+
+    it("reports every error in one AggregateError, the row function's first, when a row's view and several cleanups throw", () =>
+    {
+        const items = signal<Item[]>([{ id: 1, name: "a" }]);
+        mount(html`<ul>${each(items, (item) => item.id, (item) =>
+        {
+            const { id } = item.get();
+            onDispose(() =>
+            {
+                if (id > 1)
+                {
+                    throw new Error(`cleanup ${id}`);
+                }
+            });
+            if (id === 3)
+            {
+                throw new Error("bad row");
+            }
+            return html`<li>${computed(() => item.get().name)}</li>`;
+        })}</ul>`);
+        const caught = thrown(() => items.set([{ id: 1, name: "a" }, { id: 2, name: "b" }, { id: 3, name: "c" }]));
+        expect(caught).toBeInstanceOf(AggregateError);
+        expect(messages(caught)).toEqual(["bad row", "cleanup 3", "cleanup 2"]);
+    });
+
+    it("reports both errors when a row's view throws after it registered a cleanup that throws too", () =>
+    {
+        const items = signal<Item[]>([{ id: 1, name: "a" }]);
+        const list = mount(html`<ul>${each(items, (item) => item.id, (item) =>
+        {
+            if (item.get().id === 2)
+            {
+                onDispose(() =>
+                {
+                    throw new Error("cleanup 2");
+                });
+                throw new Error("bad row");
+            }
+            return html`<li>${computed(() => item.get().name)}</li>`;
+        })}</ul>`);
+        const caught = thrown(() => items.set([{ id: 1, name: "a" }, { id: 2, name: "b" }]));
+        expect(messages(caught)).toEqual(["bad row", "cleanup 2"]);
+        expect(withoutComments((list.querySelector("ul") as Element).innerHTML)).toBe("<li>a</li>");
+    });
+
+    it("takes out the markers it put in the page for a row whose view throws as an update adds it", () =>
+    {
+        const items = signal<Item[]>([{ id: 1, name: "a" }]);
+        const list = mount(html`<ul>${each(items, (item) => item.id, (item) => html`${computed(() =>
+        {
+            if (item.get().id === 2)
+            {
+                throw new Error("bad row");
+            }
+            return item.get().name;
+        })}`)}</ul>`);
+        const ul = list.querySelector("ul") as Element;
+        const markup = ul.innerHTML;
+        expect(() => items.set([{ id: 1, name: "a" }, { id: 2, name: "b" }])).toThrow("bad row");
+        expect(ul.innerHTML).toBe(markup);
+    });
+
+    it("takes every row and node out of the page when the list goes and a row's cleanup throws", () =>
+    {
+        const views = [
+            (list: View): Renderable => html`<ul>${list}</ul>`,
+            (list: View): Renderable => list,
+            (list: View): Renderable => when(signal(true), () => list),
+            (list: View): Renderable => boundary(() => list, () => "fallback")
+        ];
+        for (const view of views)
+        {
+            const disposed: number[] = [];
+            const items = signal<Item[]>([{ id: 1, name: "a" }, { id: 2, name: "b" }, { id: 3, name: "c" }]);
+            const el = mount(view(loggedList(items, new Set([2]), disposed)));
+            expect(el.querySelectorAll("li")).toHaveLength(3);
+            expect(() => root?.dispose()).toThrow("cleanup 2");
+            root = undefined;
+            expect(disposed.toSorted()).toEqual([1, 2, 3]);
+            expect(withoutComments(el.innerHTML)).toBe("");
+            el.remove();
+            host = undefined;
+        }
+    });
+
     it("leaves nothing in the page when a row's view throws as the list is first shown", () =>
     {
         const tick = signal(0);
@@ -1324,6 +1950,110 @@ describe("when", () =>
     {
         // @ts-expect-error a function is not a condition
         expect(() => when(() => true, () => html`<p>x</p>`)).toThrow(/when_condition_function/);
+    });
+
+    it("hides a branch whose cleanup throws, shows the other branch, and reports the error", () =>
+    {
+        const show = signal(true);
+        const el = mount(html`<div>${when(show, () =>
+        {
+            onDispose(() =>
+            {
+                throw new Error("cleanup");
+            });
+            return html`<p>on</p>`;
+        }, () => html`<p>off</p>`)}</div>`);
+        expect(withoutComments((el.querySelector("div") as Element).innerHTML)).toBe("<p>on</p>");
+        expect(() => show.set(false)).toThrow("cleanup");
+        expect(withoutComments((el.querySelector("div") as Element).innerHTML)).toBe("<p>off</p>");
+        show.set(true);
+        expect(() => show.set(false)).toThrow("cleanup");
+        expect(withoutComments((el.querySelector("div") as Element).innerHTML)).toBe("<p>off</p>");
+    });
+
+    it("reports both errors when the branch it shows throws and the branch it hides threw from its cleanup", () =>
+    {
+        const show = signal(true);
+        mount(html`<div>${when(show, () =>
+        {
+            onDispose(() =>
+            {
+                throw new Error("cleanup");
+            });
+            return html`<p>on</p>`;
+        }, () =>
+        {
+            throw new Error("off failed");
+        })}</div>`);
+        const caught = thrown(() => show.set(false));
+        expect(caught).toBeInstanceOf(AggregateError);
+        expect(messages(caught)).toEqual(["off failed", "cleanup"]);
+    });
+
+    it("takes the hidden branch out of the page when the branch it shows throws before it renders", () =>
+    {
+        const show = signal(true);
+        const count = signal(0);
+        const el = mount(html`<div>${when(show, () => html`<p>${count}</p>`, () =>
+        {
+            throw new Error("other branch");
+        })}</div>`);
+        expect(withoutComments((el.querySelector("div") as Element).innerHTML)).toBe("<p>0</p>");
+        expect(() => show.set(false)).toThrow("other branch");
+        expect(withoutComments((el.querySelector("div") as Element).innerHTML)).toBe("");
+        show.set(true);
+        count.set(1);
+        expect(withoutComments((el.querySelector("div") as Element).innerHTML)).toBe("<p>1</p>");
+    });
+
+    it("builds a branch again on the next change of its condition after the branch threw as it showed", () =>
+    {
+        const user = signal<string | undefined>(undefined);
+        let failing = true;
+        const el = mount(html`<div>${when(user, () =>
+        {
+            if (failing)
+            {
+                throw new Error("profile");
+            }
+            return html`<p>${user}</p>`;
+        })}</div>`);
+        expect(() => user.set("ada")).toThrow("profile");
+        failing = false;
+        user.set("grace");
+        expect(withoutComments((el.querySelector("div") as Element).innerHTML)).toBe("<p>grace</p>");
+    });
+
+    it("stops the effects a branch started when it throws as it shows", () =>
+    {
+        const show = signal(false);
+        const tick = signal(0);
+        let runs = 0;
+        mount(html`<div>${when(show, () =>
+        {
+            effect(() =>
+            {
+                tick.get();
+                runs++;
+            });
+            throw new Error("on failed");
+        })}</div>`);
+        expect(() => show.set(true)).toThrow("on failed");
+        const before = runs;
+        tick.set(1);
+        expect(runs).toBe(before);
+    });
+
+    it("hides a list whose row's cleanup throws, with every row disposed and taken out", () =>
+    {
+        const disposed: number[] = [];
+        const show = signal(true);
+        const items = signal([{ id: 1, name: "a" }, { id: 2, name: "b" }]);
+        const el = mount(html`<div>${when(show, () => html`<ul>${loggedList(items, new Set([1]), disposed)}</ul>`, () => html`<p>none</p>`)}</div>`);
+        expect(el.querySelectorAll("li")).toHaveLength(2);
+        expect(() => show.set(false)).toThrow("cleanup 1");
+        expect(disposed.toSorted()).toEqual([1, 2]);
+        expect(withoutComments((el.querySelector("div") as Element).innerHTML)).toBe("<p>none</p>");
     });
 
     it("shows a branch, disposes it when hidden, and ignores changes that keep the same truthiness", () =>

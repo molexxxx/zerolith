@@ -21,7 +21,7 @@ import { adopter } from "./render/adopt.js";
 import { ChildPart, adoptWith } from "./render/instance.js";
 import { type HydrationMismatch, collect, firstStart, matchingEnd, mismatch } from "./render/markers.js";
 import type { Renderable } from "./render/view.js";
-import { createOwner } from "./signals.js";
+import { type Caught, type Owner, createOwner, rethrow, settleAll, viewAndCleanup } from "./signals.js";
 
 export type { KeyOf, RowOf } from "./render/each.js";
 export { each } from "./render/each.js";
@@ -39,7 +39,7 @@ export interface Root
 {
     /** The element or fragment the view was rendered into. */
     readonly container: Element | DocumentFragment;
-    /** Removes everything rendered and disposes every effect it created. */
+    /** Removes everything rendered and disposes every effect it created; when a cleanup throws, it finishes first and then throws the first such error. */
     dispose(): void;
 }
 
@@ -52,6 +52,12 @@ export interface HydrateResult extends Root
 
 /** Where a view mounts: an element or fragment, or a CSS selector for one element in the document. */
 export type MountTarget = Element | DocumentFragment | string;
+
+/** Disposes what a root owns and takes out its nodes, the second even when the first throws, and returns the first error caught. */
+function teardown(owner: Owner, part: ChildPart | undefined): Caught
+{
+    return settleAll([() => owner.dispose(), () => part?.destroy()]);
+}
 
 /** The element behind a mount target; a selector that matches nothing is a `mount_target_missing` error. */
 function resolveTarget(target: MountTarget): Element | DocumentFragment
@@ -117,17 +123,14 @@ export function render(view: Renderable | (() => Renderable), target: MountTarge
     }
     catch (error)
     {
-        owner.dispose();
-        part.destroy();
-        throw error;
+        throw viewAndCleanup(error, teardown(owner, part));
     }
     const root: Root = {
         container,
         dispose(): void
         {
             untrackRoot(root);
-            owner.dispose();
-            part.destroy();
+            rethrow(teardown(owner, part));
         }
     };
     trackRoot(root, container, "render");
@@ -185,9 +188,7 @@ export function hydrate(view: Renderable | (() => Renderable), target: MountTarg
     }
     catch (error)
     {
-        owner.dispose();
-        rendered?.destroy();
-        throw error;
+        throw viewAndCleanup(error, teardown(owner, rendered));
     }
     finally
     {
@@ -199,9 +200,9 @@ export function hydrate(view: Renderable | (() => Renderable), target: MountTarg
         dispose(): void
         {
             untrackRoot(result);
-            owner.dispose();
-            part.destroy();
+            const caught = teardown(owner, part);
             start?.remove();
+            rethrow(caught);
         }
     };
     trackRoot(result, container, "hydrate");

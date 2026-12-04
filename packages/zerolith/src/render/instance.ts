@@ -594,7 +594,7 @@ export class ChildPart implements BoundPart, Sink
             startEffect(() =>
             {
                 this.apply(value.get());
-            });
+            }, true);
             return;
         }
         if (typeof Node !== "undefined" && value instanceof Node)

@@ -91,7 +91,14 @@ function replace(target: core.MountTarget, site: string | undefined): void
     {
         if (entry.container === container && entry.site === site)
         {
-            unmount(entry);
+            try
+            {
+                unmount(entry);
+            }
+            catch (error)
+            {
+                uncaught(error);
+            }
         }
     }
 }
@@ -184,8 +191,9 @@ export function accept(): void
             try
             {
                 const next = core.render(entry.factory, entry.container);
-                entry.root.dispose();
+                const previous = entry.root;
                 entry.root = next;
+                previous.dispose();
             }
             catch (error)
             {

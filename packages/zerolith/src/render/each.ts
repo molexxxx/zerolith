@@ -4,7 +4,7 @@
  */
 import { isInternal } from "../devtools.js";
 import { fail } from "../diagnostics.js";
-import { OwnerScope, type ReadableSignal, type Signal, createOwner, onDispose, own, signal, startEffect, untracked } from "../signals.js";
+import { type Caught, OwnerScope, type ReadableSignal, type Signal, createOwner, onDispose, own, rethrow, settleAll, signal, startEffect, untracked, viewAndCleanup } from "../signals.js";
 import { type Prepared, prepare } from "../template.js";
 import { type Adopting, ChildPart, Instance, type RowMarkers, adopting } from "./instance.js";
 import { type Controller, Directive, type Renderable, TemplateResult, type View, read } from "./view.js";
@@ -57,14 +57,62 @@ function removeRow(row: Row<unknown>): void
     row.start.remove();
 }
 
-/** Disposes and removes the rows an update created before a later row's view threw, so the list holds the rows it held before the update. */
-function discard(rows: readonly Row<unknown>[]): void
+/** Disposes a row whose view threw and, unless it was hydrating the server's nodes, which stay, removes the markers put in the page for it; returns what to throw: the view's error, joined by the cleanup's when that threw too. */
+function abandon(row: Row<unknown>, error: unknown, adopted: boolean): unknown
 {
-    for (const row of rows)
+    const cleanup = settleAll([() => row.dispose()]);
+    if (!adopted && (row.start as ChildNode | undefined) !== undefined)
     {
-        row.dispose();
         removeRow(row);
     }
+    return viewAndCleanup(error, cleanup);
+}
+
+/** Disposes the rows of `rows` from `from` up to `to` and removes their nodes, going on to the next when a row's cleanup throws, and returns the first error a cleanup threw. The loop runs inside one `try` and starts again after a throw, as in `disposeBackward`. */
+function drop(rows: readonly Row<unknown>[], from: number = 0, to: number = rows.length): Caught
+{
+    let caught: Caught;
+    let i = from;
+    while (i < to)
+    {
+        try
+        {
+            for (; i < to; i++)
+            {
+                (rows[i] as Row<unknown>).dispose();
+                removeRow(rows[i] as Row<unknown>);
+            }
+        }
+        catch (error)
+        {
+            caught ??= { error };
+            removeRow(rows[i] as Row<unknown>);
+            i++;
+        }
+    }
+    return caught;
+}
+
+/** Disposes each of `rows`, the last first, going on when a row's cleanup throws, and returns the first error a cleanup threw. The loop runs inside one `try` and starts again after a throw, since a `try` around each row's call made clearing a list slower. */
+function disposeBackward(rows: readonly Row<unknown>[]): Caught
+{
+    let caught: Caught;
+    let i = rows.length;
+    while (i > 0)
+    {
+        try
+        {
+            while (i > 0)
+            {
+                (rows[--i] as Row<unknown>).dispose();
+            }
+        }
+        catch (error)
+        {
+            caught ??= { error };
+        }
+    }
+    return caught;
 }
 
 /** Indices of one longest strictly increasing subsequence of `positions`, ignoring -1 entries. */
@@ -152,7 +200,7 @@ interface Rows<T>
     reconcile(list: readonly T[]): void;
     /** Takes over the rows the server rendered from `cursor`, one for each item of `list`. */
     adopt(list: readonly T[], cursor: ChildNode): void;
-    /** Disposes the rows, the last first. */
+    /** Disposes the rows, the last first, and throws the first error a cleanup threw once every row is disposed. */
     dispose(): void;
     /** Removes the rows' nodes and forgets the rows. */
     remove(): void;
@@ -180,7 +228,7 @@ function rowsOf<T>(directive: Keyed<T>, end: Comment): Rows<T>
      * row hydrated from markers, goes in a part between markers. A row
      * whose view throws is disposed, and the markers put in the page for
      * it are removed; the server's nodes of a row that was being hydrated
-     * stay.
+     * stay. When the row's cleanup throws too, both errors are thrown.
      */
     const create = (key: unknown, value: T, index: number, parent: Node, before: Node | null, adopt?: RowMarkers): Row<T> =>
     {
@@ -220,12 +268,7 @@ function rowsOf<T>(directive: Keyed<T>, end: Comment): Rows<T>
         }
         catch (error)
         {
-            row.dispose();
-            if (adopt === undefined && (row.start as ChildNode | undefined) !== undefined)
-            {
-                removeRow(row);
-            }
-            throw error;
+            throw abandon(row, error, adopt !== undefined);
         }
         finally
         {
@@ -234,21 +277,17 @@ function rowsOf<T>(directive: Keyed<T>, end: Comment): Rows<T>
         return row;
     };
 
-    /** Removes every current row at once when the list owns all of its parent's children, as a table body usually does. */
-    const clearAll = (parent: ParentNode & Node): boolean =>
+    /** Whether the list's rows and end are all of `parent`'s children, as in a table body, so they can all go at once. */
+    const ownsAll = (parent: ParentNode & Node): boolean => parent.firstChild === order[0]?.start && parent.lastChild === end;
+
+    /** Removes every current row at once from a parent the list holds whole, and returns the first error a row's cleanup threw. */
+    const clearAll = (parent: ParentNode & Node): Caught =>
     {
-        if (parent.firstChild !== order[0]?.start || parent.lastChild !== end)
-        {
-            return false;
-        }
-        for (let i = order.length - 1; i >= 0; i--)
-        {
-            (order[i] as Row<T>).dispose();
-        }
+        const caught = disposeBackward(order);
         parent.textContent = "";
         parent.appendChild(end);
         order = [];
-        return true;
+        return caught;
     };
 
     /** Whether the new items between `head` and `tail` are the old rows with only the first and last exchanged. */
@@ -268,7 +307,7 @@ function rowsOf<T>(directive: Keyed<T>, end: Comment): Rows<T>
         return true;
     };
 
-    /** Gives the rows kept at the start and at the end their new values, once nothing left to check can fail the update. */
+    /** Gives the rows kept at the start and at the end their new values, once the update can no longer fail. */
     const keepEnds = (list: readonly T[], old: readonly Row<T>[], head: number, newTail: number, oldTail: number): void =>
     {
         for (let i = 0; i < head; i++)
@@ -285,24 +324,25 @@ function rowsOf<T>(directive: Keyed<T>, end: Comment): Rows<T>
 
     /**
      * Brings the rows between the ends an update keeps to the new items
-     * from `head` to `newTail`. Their keys are checked first, and then
-     * `keepEnds` gives the kept rows their values, since nothing left to
-     * check can fail the update. A run of new items between rows that
-     * stay gets its rows created in place; otherwise the old rows are
-     * matched by key, the others created, the ones left out removed, and
-     * the fewest moved that bring the rest into order: `middle` holds the
-     * rows in their new order, `from` where each was in `old` or -1 for one
-     * created now, `runs` the fragment one created now waits in, and
-     * `places` where each old row between the kept ends is, by its key.
-     * When a row's view throws, the rows created before it are taken out
-     * again. It stands apart from `reconcile`, which every update runs, so
-     * that one holds no `try` and stays short.
+     * from `head` to `newTail`. Their keys are checked and the new rows
+     * created first, and only then do the rows that stay get their values,
+     * so an update whose row view throws leaves every row as it was. A run of new
+     * items between rows that stay gets its rows created in place;
+     * otherwise the old rows are matched by key, the others created, the
+     * ones left out removed, and the fewest moved that bring the rest into
+     * order: `middle` holds the rows in their new order, `from` where each
+     * was in `old` or -1 for one created now, `runs` the fragment one
+     * created now waits in, and `places` where each old row between the
+     * kept ends is, by its key. When a row's view throws, or giving the
+     * kept rows their values does, the rows created are taken out again. The rows it leaves out all go even
+     * when a cleanup throws, and the first such error is thrown once the
+     * rows are in order. It stands apart from `reconcile`, which every
+     * update runs, so that one holds no `try` and stays short.
      */
     const change = (list: readonly T[], old: readonly Row<T>[], head: number, newTail: number, oldTail: number, parent: ParentNode & Node): void =>
     {
         const fresh = new Array<unknown>(newTail - head);
         const keys = directive.keysOf(list, old, head, newTail, oldTail, fresh);
-        keepEnds(list, old, head, newTail, oldTail);
         if (head === oldTail)
         {
             const before = oldTail < old.length ? (old[oldTail] as Row<T>).start : end;
@@ -313,11 +353,11 @@ function rowsOf<T>(directive: Keyed<T>, end: Comment): Rows<T>
                 {
                     added.push(create(fresh[i - head], list[i] as T, i, parent, before));
                 }
+                keepEnds(list, old, head, newTail, oldTail);
             }
             catch (error)
             {
-                discard(added);
-                throw error;
+                throw viewAndCleanup(error, drop(added));
             }
             order = old.length === 0 ? added : old.slice(0, head).concat(added, old.slice(oldTail));
             return;
@@ -332,53 +372,66 @@ function rowsOf<T>(directive: Keyed<T>, end: Comment): Rows<T>
         }
         let fragment: DocumentFragment | undefined;
         let survivors = head + old.length - oldTail;
+        let matched = 0;
         try
         {
             for (let i = head; i < newTail; i++)
             {
-                const value = list[i] as T;
                 const key = fresh[i - head];
                 const place = places.get(key);
                 if (place !== undefined)
                 {
-                    const existing = old[place] as Row<T>;
-                    existing.item.set(value);
-                    existing.index?.set(i);
-                    middle.push(existing);
+                    middle.push(old[place] as Row<T>);
                     from.push(place);
                     runs.push(undefined);
                     survivors++;
+                    matched++;
                     fragment = undefined;
                 }
                 else
                 {
                     fragment ??= document.createDocumentFragment();
-                    middle.push(create(key, value, i, fragment, null));
+                    middle.push(create(key, list[i] as T, i, fragment, null));
                     from.push(-1);
                     runs.push(fragment);
+                }
+            }
+            keepEnds(list, old, head, newTail, oldTail);
+            if (matched > 0)
+            {
+                for (let at = 0; at < middle.length; at++)
+                {
+                    if (runs[at] === undefined)
+                    {
+                        const row = middle[at] as Row<T>;
+                        row.item.set(list[head + at] as T);
+                        row.index?.set(head + at);
+                    }
                 }
             }
         }
         catch (error)
         {
-            discard(middle.filter((_, at) => runs[at] !== undefined));
-            throw error;
+            throw viewAndCleanup(error, drop(middle.filter((_, at) => runs[at] !== undefined)));
         }
-        if (survivors === 0 && clearAll(parent))
+        if (survivors === 0 && ownsAll(parent))
         {
+            const caught = clearAll(parent);
             parent.insertBefore(fragment as DocumentFragment, end);
             order = middle;
+            rethrow(caught);
             return;
         }
+        const dropped: Row<T>[] = [];
         for (let i = head; i < oldTail; i++)
         {
             const row = old[i] as Row<T>;
             if (!keys.has(row.key))
             {
-                row.dispose();
-                removeRow(row);
+                dropped.push(row);
             }
         }
+        const caught = drop(dropped);
         const kept = longestIncreasing(from);
         let before: Node = oldTail < old.length ? (old[oldTail] as Row<T>).start : end;
         for (let i = middle.length - 1; i >= 0; i--)
@@ -399,6 +452,7 @@ function rowsOf<T>(directive: Keyed<T>, end: Comment): Rows<T>
             before = row.start;
         }
         order = old.slice(0, head).concat(middle, old.slice(oldTail));
+        rethrow(caught);
     };
 
     const reconcile = (list: readonly T[]): void =>
@@ -411,14 +465,15 @@ function rowsOf<T>(directive: Keyed<T>, end: Comment): Rows<T>
         const old = order;
         if (list.length === 0)
         {
-            if (old.length > 0 && !clearAll(parent))
+            if (old.length > 0)
             {
-                for (const row of old)
+                if (ownsAll(parent))
                 {
-                    row.dispose();
-                    removeRow(row);
+                    rethrow(clearAll(parent));
+                    return;
                 }
                 order = [];
+                rethrow(drop(old));
             }
             return;
         }
@@ -464,13 +519,8 @@ function rowsOf<T>(directive: Keyed<T>, end: Comment): Rows<T>
         if (newTail === head)
         {
             keepEnds(list, old, head, newTail, oldTail);
-            for (let i = head; i < oldTail; i++)
-            {
-                const row = old[i] as Row<T>;
-                row.dispose();
-                removeRow(row);
-            }
             order = old.slice(0, head).concat(old.slice(oldTail));
+            rethrow(drop(old, head, oldTail));
             return;
         }
         change(list, old, head, newTail, oldTail, parent);
@@ -489,10 +539,7 @@ function rowsOf<T>(directive: Keyed<T>, end: Comment): Rows<T>
         },
         dispose(): void
         {
-            for (let i = order.length - 1; i >= 0; i--)
-            {
-                (order[i] as Row<T>).dispose();
-            }
+            rethrow(disposeBackward(order));
         },
         remove(): void
         {

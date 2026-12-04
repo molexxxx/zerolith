@@ -3,7 +3,7 @@
  * place once the content, or anything it created, has thrown.
  */
 import { diagnostic, report } from "../diagnostics.js";
-import { type Owner, batch, createOwner, guard, onDispose, signal, startEffect, untracked } from "../signals.js";
+import { type Caught, type Owner, batch, createOwner, guard, onDispose, rethrow, settleAll, signal, startEffect, untracked, viewAndCleanup, viewError } from "../signals.js";
 import { type Adopting, ChildPart, adopting } from "./instance.js";
 import { anchorBefore } from "./markers.js";
 import { type Controller, Directive, RawHtml, type Renderable, type View } from "./view.js";
@@ -16,10 +16,12 @@ export type Fallback = (error: unknown, retry: () => void) => Renderable;
  * error itself, with its stack, through `console.error`, in production
  * too, as a handled error rather than a crash: the fallback, which gets
  * the error, is where an application sends it to its error monitoring.
+ * A view's error that a cleanup's was joined to is named by the view's.
  */
 function reportCaught(error: unknown): void
 {
-    report(diagnostic("boundary_caught", "warning", { message: error instanceof Error ? error.message : String(error) }));
+    const view = viewError(error);
+    report(diagnostic("boundary_caught", "warning", { message: view instanceof Error ? view.message : String(view) }));
     console.error(error);
 }
 
@@ -44,6 +46,7 @@ class Boundary extends Directive
         let failed: { error: unknown } | undefined;
         let rendering = false;
         let branch: Owner | undefined;
+        let fallen = false;
         let adopt: ChildNode | undefined;
         let inner: ChildPart;
         const innerEnd = cursor === undefined ? undefined : (adopting as Adopting).branch(cursor, end);
@@ -64,7 +67,7 @@ class Boundary extends Directive
         const caught = (error: unknown): void =>
         {
             reportCaught(error);
-            failed ??= { error };
+            failed ??= { error: viewError(error) };
             if (!rendering)
             {
                 rerun();
@@ -75,15 +78,42 @@ class Boundary extends Directive
             failed = undefined;
             rerun();
         };
+        /** Disposes the branch shown and starts an empty one in its place, and returns what the old branch's cleanup threw. */
+        const renew = (): Caught =>
+        {
+            const previous = branch;
+            branch = createOwner(true);
+            return settleAll([() => previous?.dispose()]);
+        };
+        /**
+         * Shows the content, or the fallback once the content has failed. The
+         * error a cleanup throws as the old branch goes is the content's when
+         * that branch held the content, which this boundary reports as it
+         * reports the content's other errors, and the fallback's when it held
+         * the fallback, which goes to the code around, as a fallback that
+         * throws does, once the new branch shows.
+         */
         const show = (): void =>
         {
-            branch?.dispose();
-            branch = createOwner(true);
+            const previous = renew();
+            let escaped: Caught;
+            if (previous !== undefined)
+            {
+                if (fallen)
+                {
+                    escaped = previous;
+                }
+                else
+                {
+                    reportCaught(previous.error);
+                }
+            }
             const from = adopt;
             adopt = undefined;
             if (failed === undefined)
             {
-                const current = branch;
+                fallen = false;
+                const current = branch as Owner;
                 rendering = true;
                 try
                 {
@@ -92,7 +122,7 @@ class Boundary extends Directive
                 catch (error)
                 {
                     reportCaught(error);
-                    failed ??= { error };
+                    failed ??= { error: viewError(error) };
                 }
                 finally
                 {
@@ -100,10 +130,14 @@ class Boundary extends Directive
                 }
                 if (failed === undefined)
                 {
+                    rethrow(escaped);
                     return;
                 }
-                branch.dispose();
-                branch = createOwner(true);
+                const content = renew();
+                if (content !== undefined)
+                {
+                    reportCaught(content.error);
+                }
                 if (from !== undefined && cursor !== undefined && innerEnd !== undefined)
                 {
                     inner.set(undefined);
@@ -111,7 +145,16 @@ class Boundary extends Directive
                 }
             }
             const { error } = failed;
-            branch.run(() => inner.set(this.fallback(error, retry)));
+            fallen = true;
+            try
+            {
+                (branch as Owner).run(() => inner.set(this.fallback(error, retry)));
+            }
+            catch (thrown)
+            {
+                throw viewAndCleanup(thrown, escaped);
+            }
+            rethrow(escaped);
         };
         owner.run(() =>
         {
