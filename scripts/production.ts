@@ -154,6 +154,16 @@ function exportsInPlace(code: string): { code: string; map: string } | null
     return { code: magic.toString(), map: magic.generateMap({ hires: true }).toString() };
 }
 
+/** A source map entry's file. The format lets an entry go without one, but the maps here come from `tsc`, which names every source. */
+function named(source: string | null, path: string): string
+{
+    if (source === null)
+    {
+        throw new Error(`${path}: its source map has a source with no name`);
+    }
+    return source;
+}
+
 /** Bundles a module with the modules of its folder into one, imports from outside the folder left as they are, and returns the module's code and its map onto the TypeScript sources, as `tsc` writes one beside a compiled module. */
 async function bundled(path: string): Promise<{ code: string; map: CompiledMap }>
 {
@@ -197,7 +207,7 @@ async function bundled(path: string): Promise<{ code: string; map: CompiledMap }
         {
             throw new Error(`${path}: bundling its folder gave ${chunks.length} module(s) instead of one with a source map`);
         }
-        const sources = chunk.map.sources.map((source) => relative(dist, resolve(dist, source)).replaceAll("\\", "/"));
+        const sources = chunk.map.sources.map((source) => relative(dist, resolve(dist, named(source, path))).replaceAll("\\", "/"));
         return { code: chunk.code, map: { version: 3, file: basename(path), sources, names: chunk.map.names, mappings: chunk.map.mappings } };
     }
     finally
@@ -243,7 +253,7 @@ async function build(path: string): Promise<[string, string][]>
         throw new Error(`${from}: ${result.errors.map((error) => error.message).join("; ") || "no source map"}`);
     }
     const output = join(production, path);
-    const sources = result.map.sources.map((source) => resolve(dirname(from), input.sourceRoot ?? "", source));
+    const sources = result.map.sources.map((source) => resolve(dirname(from), input.sourceRoot ?? "", named(source, from)));
     const map = {
         version: 3,
         file: name,
