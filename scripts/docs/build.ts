@@ -1006,7 +1006,7 @@ const pages = [...learnPages, ...guidePages, ...referencePages, ...diagnostics()
 const lenis = dirname(dirname(fileURLToPath(import.meta.resolve("lenis/dist/lenis.css"))));
 const styles = `${siteStyles()}\n${await readFile(join(lenis, "dist", "lenis.css"), "utf8")}`;
 const highlighter = await browserModule("scripts/docs/highlight.ts");
-const scroller = `/*!\n${await readFile(join(lenis, "LICENSE"), "utf8")}*/\n${await browserModule("scripts/docs/smooth.ts", true)}`;
+const scroller = `/*!\n${(await readFile(join(lenis, "LICENSE"), "utf8")).replaceAll("\r\n", "\n")}*/\n${await browserModule("scripts/docs/smooth.ts", true)}`;
 const fonts = siteFonts();
 const hashes: Record<string, string> = { "/fonts.css": sri(fonts), "/styles.css": sri(styles), "/highlight.js": sri(highlighter), "/smooth.js": sri(scroller) };
 for (const name of siteScripts)
