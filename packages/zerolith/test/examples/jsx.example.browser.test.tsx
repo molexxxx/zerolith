@@ -51,4 +51,27 @@ describe("templates guide: JSX", () =>
         button.click();
         expect(button.textContent).toBe("Clicks: 3");
     });
+
+    it("jsx-svg", () =>
+    {
+        host = document.createElement("div");
+        host.id = "app";
+        document.body.append(host);
+        // #region jsx-svg
+        function Point({ x, y }: { x: number; y: number }): View
+        {
+            return <circle cx={x} cy={y} r="2" />;
+        }
+
+        render(
+            <svg viewBox="0 0 40 40" role="img" aria-label="Points">
+                <Point x={10} y={20} />
+                <Point x={30} y={12} />
+            </svg>,
+            "#app"
+        );
+        // #endregion jsx-svg
+        const points = [...host.querySelectorAll("circle")];
+        expect(points.map((point) => [point.namespaceURI, point.getAttribute("cx")])).toEqual([["http://www.w3.org/2000/svg", "10"], ["http://www.w3.org/2000/svg", "30"]]);
+    });
 });

@@ -21,6 +21,12 @@ export interface JsxOutput
 /** The binding the lowered code imports `html` under, chosen not to clash with user code. */
 export const HTML_BINDING: string = "__zl_html";
 
+/** The binding the lowered code imports `svg` under, for a tree of elements only SVG has. */
+export const SVG_BINDING: string = "__zl_svg";
+
+/** Elements only SVG has; a tree with one of them at its top, and none only HTML has, lowers to `svg`, so a component's shapes are created as SVG. `svg` itself, which starts SVG content in an `html` template, is not among them. */
+const SVG_ONLY: ReadonlySet<string> = new Set(["animate", "animateMotion", "animateTransform", "circle", "clipPath", "defs", "desc", "ellipse", "feBlend", "feColorMatrix", "feComponentTransfer", "feComposite", "feConvolveMatrix", "feDiffuseLighting", "feDisplacementMap", "feDistantLight", "feDropShadow", "feFlood", "feFuncA", "feFuncB", "feFuncG", "feFuncR", "feGaussianBlur", "feImage", "feMerge", "feMergeNode", "feMorphology", "feOffset", "fePointLight", "feSpecularLighting", "feSpotLight", "feTile", "feTurbulence", "filter", "foreignObject", "g", "image", "line", "linearGradient", "marker", "mask", "metadata", "mpath", "path", "pattern", "polygon", "polyline", "radialGradient", "rect", "set", "stop", "switch", "symbol", "text", "textPath", "tspan", "use", "view"]);
+
 interface JsxIdentifier extends AstNode
 {
     type: "JSXIdentifier";
@@ -205,9 +211,70 @@ function attributeName(name: JsxIdentifier | JsxNamespacedName): string
     }
 }
 
+/** Names HTML and SVG both have, which leave the choice of tag to the elements inside them. */
+const SHARED: ReadonlySet<string> = new Set(["a", "script", "style", "title"]);
+
+/** The intrinsic elements a list of JSX children puts at the top of its template, through the fragments it inlines. */
+function outermost(children: readonly AstNode[]): JsxElement[]
+{
+    const found: JsxElement[] = [];
+    for (const child of children)
+    {
+        if (child.type === "JSXFragment")
+        {
+            found.push(...outermost((child as JsxFragment).children));
+        }
+        else if (child.type === "JSXElement" && !isComponent((child as JsxElement).openingElement.name))
+        {
+            found.push(child as JsxElement);
+        }
+    }
+    return found;
+}
+
+/**
+ * What the elements at the top of a template make its content: SVG when one
+ * of them is an element only SVG has and none is one only HTML has, HTML
+ * when one is only HTML's, and neither when they leave it open, as names
+ * both have do, which look to the elements inside them, and a nested `svg`,
+ * which SVG and HTML content both hold.
+ */
+function settle(elements: readonly JsxElement[]): "svg" | "html" | undefined
+{
+    let svg = false;
+    const shared: JsxElement[] = [];
+    for (const element of elements)
+    {
+        const name = elementName(element.openingElement.name);
+        if (SVG_ONLY.has(name))
+        {
+            svg = true;
+        }
+        else if (SHARED.has(name))
+        {
+            shared.push(element);
+        }
+        else if (name !== "svg")
+        {
+            return "html";
+        }
+    }
+    if (svg)
+    {
+        return "svg";
+    }
+    return shared.length === 0 ? undefined : settle(shared.flatMap((element) => outermost(element.children)));
+}
+
 class Lowering
 {
     private readonly code: string;
+    /** Whether a tree lowered to `html`, whose binding the module then imports. */
+    usedHtml = false;
+    /** Whether a tree lowered to `svg`, whose binding the module then imports. */
+    usedSvg = false;
+    /** Whether the code being lowered sits in SVG content: an `svg` template's, or an `<svg>` element's outside a `<foreignObject>`. */
+    private inSvg = false;
 
     constructor(code: string)
     {
@@ -244,11 +311,31 @@ class Lowering
         }
     }
 
-    /** A whole JSX tree as an `html` call, padded to the lines it replaces. */
-    view(node: JsxElement | JsxFragment): string
+    /** A whole JSX tree as an `html` call, or an `svg` one when the elements at its top make SVG content, padded to the lines it replaces; a tree they leave open takes `settled`, a decision made for it and its siblings, or else the content it sits in. */
+    view(node: JsxElement | JsxFragment, settled?: "svg" | "html"): string
     {
-        const inner = node.type === "JSXFragment" ? this.children(node.children) : this.element(node);
-        const call = `${HTML_BINDING}\`${inner}\``;
+        const own = settle(outermost(node.type === "JSXFragment" ? node.children : [node]));
+        const svg = (own ?? settled ?? (this.inSvg ? "svg" : "html")) === "svg";
+        const outer = this.inSvg;
+        this.inSvg = svg;
+        let inner: string;
+        try
+        {
+            inner = node.type === "JSXFragment" ? this.children(node.children) : this.element(node);
+        }
+        finally
+        {
+            this.inSvg = outer;
+        }
+        if (svg)
+        {
+            this.usedSvg = true;
+        }
+        else
+        {
+            this.usedHtml = true;
+        }
+        const call = `${svg ? SVG_BINDING : HTML_BINDING}\`${inner}\``;
         const originalLines = this.code.slice(node.start, node.end).split("\n").length;
         const padding = Math.max(0, originalLines - call.split("\n").length);
         return `(${call}${"\n".repeat(padding)})`;
@@ -276,7 +363,16 @@ class Lowering
         {
             return VOID_ELEMENTS.has(tag) ? `${markup}>` : `${markup}></${tag}>`;
         }
-        return `${markup}>${this.children(node.children)}</${tag}>`;
+        const outer = this.inSvg;
+        this.inSvg = tag === "svg" || (tag !== "foreignObject" && outer);
+        try
+        {
+            return `${markup}>${this.children(node.children)}</${tag}>`;
+        }
+        finally
+        {
+            this.inSvg = outer;
+        }
     }
 
     private attribute(attribute: JsxAttribute): string
@@ -331,8 +427,8 @@ class Lowering
         return markup;
     }
 
-    /** A child as a JavaScript value, for the `children` prop of a component. */
-    private childValue(child: AstNode): string | undefined
+    /** A child as a JavaScript value, for the `children` prop of a component, whose element children were settled together as `settled`. */
+    private childValue(child: AstNode, settled: "svg" | "html" | undefined): string | undefined
     {
         switch (child.type)
         {
@@ -343,7 +439,7 @@ class Lowering
             }
             case "JSXElement":
             case "JSXFragment":
-                return this.view(child as JsxElement | JsxFragment);
+                return this.view(child as JsxElement | JsxFragment, settled);
             case "JSXExpressionContainer":
             {
                 const { expression } = child as JsxExpressionContainer;
@@ -386,7 +482,8 @@ class Lowering
                 entries.push(`${quoted}: ${this.view(value as JsxElement | JsxFragment)}`);
             }
         }
-        const values = node.children.map((child) => this.childValue(child)).filter((value): value is string => value !== undefined);
+        const settled = settle(outermost(node.children));
+        const values = node.children.map((child) => this.childValue(child, settled)).filter((value): value is string => value !== undefined);
         if (values.length === 1)
         {
             entries.push(`children: ${values[0]}`);
@@ -400,8 +497,9 @@ class Lowering
 }
 
 /**
- * Lowers every JSX expression in a module to `html` calls and imports
- * `html` under a private name. Returns null when the module has no JSX.
+ * Lowers every JSX expression in a module to `html` calls, or `svg` calls
+ * for a tree of elements only SVG has, and imports each tag it uses under a
+ * private name. Returns null when the module has no JSX.
  * The parser must be set up for JSX, `tsx` for a `.tsx` file.
  */
 export function lowerJsx(code: string, id: string, parse: ModuleParser): JsxOutput | null
@@ -423,7 +521,8 @@ export function lowerJsx(code: string, id: string, parse: ModuleParser): JsxOutp
         return null;
     }
     const head = prologueEnd(program as unknown as { body: readonly AstNode[] });
-    edits.push({ start: head, end: head, text: `import { html as ${HTML_BINDING} } from "zerolith"; ` });
+    const tags = [lowering.usedHtml ? `html as ${HTML_BINDING}` : "", lowering.usedSvg ? `svg as ${SVG_BINDING}` : ""].filter((tag) => tag !== "");
+    edits.push({ start: head, end: head, text: `import { ${tags.join(", ")} } from "zerolith"; ` });
     const output = applyEdits(code, edits);
     return { code: output, map: identityMap(id, code, output) };
 }

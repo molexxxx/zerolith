@@ -38,7 +38,7 @@ export interface ZerolithPluginOptions
     include?: RegExp;
     /** Module ids to leave alone even when `include` matches. Defaults to anything under `node_modules`. */
     exclude?: RegExp;
-    /** Lowers JSX in `.jsx` and `.tsx` files to `html` calls. Defaults to true. */
+    /** Lowers JSX in `.jsx` and `.tsx` files to `html` calls, and to `svg` calls for SVG shapes. Defaults to true. */
     jsx?: boolean;
     /** Rewrites modules in development so an edited component is replaced in place. Defaults to true, and to false under Vitest, where nothing is edited in place. */
     hot?: boolean;
@@ -189,7 +189,8 @@ function remoteImport(file: string, seen: Set<string>): string | undefined
 
 /**
  * Creates the plugins. Ahead of every other transform, JSX in `.jsx` and
- * `.tsx` files is lowered to the `html` calls it stands for. A stylesheet
+ * `.tsx` files is lowered to the `html` calls it stands for, or `svg` calls
+ * for SVG shapes. A stylesheet
  * imported with `?scoped` becomes a module that hands its rules, as Vite's
  * `?inline` import processes them, to zerolith's `styleFile`, which scopes
  * them as it scopes a `css` literal's; the module accepts its own update,

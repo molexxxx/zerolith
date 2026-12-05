@@ -39,6 +39,7 @@ describe("lintModule", () =>
     {
         expect(codes("import { signal, svg } from \"zerolith\";\nconst r = signal(1);\nexport const dot = svg`<circle r=${r.get()}></circle>`;\n")).toEqual(["template_frozen_read"]);
         expect(codes("import { html, svg } from \"zerolith\";\nimport { signal } from \"zerolith\";\nconst r = signal(1);\nexport const v = html`<svg>${svg`<circle r=${r.get()}></circle>`}</svg>`;\n")).toEqual(["template_frozen_read"]);
+        expect(codes("import { svg as __zl_svg } from \"zerolith\";\nexport const Dot = (r) => (__zl_svg`<circle r=${r.get()}></circle>`);\n")).toEqual(["template_frozen_read"]);
         expect(codes("import { svg } from \"lit\";\nexport const dot = (r) => svg`<circle r=${r.get()}></circle>`;\n")).toEqual([]);
     });
 

@@ -317,6 +317,7 @@ An `svg` template works as an `html` one does:
 - Close each shape with an end tag, as `<circle r=${r}></circle>`: a `/` right after an unquoted binding, as in `r=${r}/>`, becomes part of the value.
 - Markup inside a `<foreignObject>` is HTML again. HTML outside one, such as a `<span>`, fails with `html_in_svg_template`, since the browser would end the SVG content there.
 - The server renders it as it renders an `html` template, and `hydrate` adopts what the server rendered.
+- `unsafeHtml` parses its markup as HTML wherever it sits, so wrap trusted SVG markup in an `<svg>` element of its own, which may sit inside another.
 
 ## When part of a view fails
 
@@ -377,7 +378,7 @@ The difference that matters most is that a component runs once. React calls a co
 
 ## The same component in JSX
 
-With a build step, the same template can be spelled as JSX in a `.jsx` or `.tsx` file. It is another spelling, not another runtime: the Vite plugin and the command line rewrite each JSX expression into the `html` call it stands for before any other step, components stay the functions they are, and everything above holds unchanged, binding the signal included.
+With a build step, the same template can be spelled as JSX in a `.jsx` or `.tsx` file. It is another spelling, not another runtime: the Vite plugin and the command line rewrite each JSX expression into the `html` call it stands for, or the `svg` call for SVG shapes, before any other step, components stay the functions they are, and everything above holds unchanged, binding the signal included.
 
 ```tsx
 import { type View, computed, each, render, signal } from "zerolith";
@@ -422,6 +423,35 @@ render(<App />, "#app");
 | `<div />`, `<path d="..." />` | `<div></div>`, `<path d="..."></path>`: closed, except a void element such as `<br />` or `<input />`, which becomes `<br>` |
 
 Lists and conditions are `each` and `when`, called as functions, exactly as in a template; there is no `<For>` or `<Show>`. Spread attributes on an element are refused, because a template cannot express an unknown set of attributes; spread onto a component is plain object spread. A `tsconfig` with `"jsx": "react-jsx"` and `"jsxImportSource": "zerolith"` types the elements and the namespaces: `prop:` against the element's own property types, `on:` against the DOM's event map with `currentTarget` typed as the element, so `event.currentTarget.value` reads on an input and not on a div, `bool:` as a boolean, and `ref` as a function of the element or a writable signal, each of the first three taking a signal of the value as well. A plain attribute takes any value, written as text, and an element TypeScript does not know, such as a custom element, takes any property, handler, and flag.
+
+A component with an element only SVG has at its top, such as `<circle>` or `<g>`, and none only HTML has, lowers to `svg` in place of `html`, so its shapes draw inside an `<svg>`:
+
+```tsx
+import { type View, render } from "zerolith";
+
+function Point({ x, y }: { x: number; y: number }): View
+{
+    return <circle cx={x} cy={y} r="2" />;
+}
+
+render(
+    <svg viewBox="0 0 40 40" role="img" aria-label="Points">
+        <Point x={10} y={20} />
+        <Point x={30} y={12} />
+    </svg>,
+    "#app"
+);
+```
+
+How a tree is lowered when its own elements do not say:
+
+| The tree | Lowers to |
+| --- | --- |
+| `<a>`, `<title>`, or `<style>`, which both languages have | What the elements inside them say |
+| A nested `<svg>` beside shapes | `svg`, as the shapes say |
+| Nothing but names both have, sitting in an `<svg>`, as `{tip && <title>{tip}</title>}` | `svg`, from where it sits; in a `<foreignObject>`, `html` |
+| A component's children | One choice for all of them, as a fragment's |
+| A component whose whole content is an `<a>` around its `children` | `html`, since nothing in it says where it draws; put the shapes it links in the component, or write it with `svg` |
 
 > [!NOTE]
 > JSX needs a build step, and the browser never sees it. A page that loads its modules as they are, from an import map, writes `html`.

@@ -37,7 +37,7 @@ zerolith is a standalone frontend framework. A component is a function that runs
 | A list that changes | `each(items, (item) => item.id, (item) => Row({ item }))`; the row receives the item as a signal |
 | A list that never changes | `entries.map((entry) => html\`...\`)` |
 | A condition | `when(condition, () => view, () => otherwise)`; the condition is a signal or a computed value, never a function |
-| Shapes a component or a list's row draws inside an `<svg>` | `` svg`<circle r=${r}></circle>` `` in place of `html`, so the browser creates them as SVG |
+| Shapes a component or a list's row draws inside an `<svg>` | `` svg`<circle r=${r}></circle>` `` in place of `html`, so the browser creates them as SVG; in JSX, a component that returns `<circle>` lowers to `svg` on its own |
 | Component styles | `` const styles = css`:scope { ... }` ``, applied with `class=${styles}`; a stylesheet too long for the module goes in a file beside it, `import card from "./card.css?scoped"`, applied the same way |
 | Async data | `resource({ params, loader })`, read through `get()`, `status`, `error`, `attempt`, and `reload()`; `timeout`, `retry`, `backoff`, and `retryIf` for a loader that can fail |
 | Mounting | `render(() => App(), "#app")`, a function that returns the view, so the root owns what its components start; `hydrate(() => App(), "#app")` adopts server-rendered markup |
@@ -55,7 +55,7 @@ zerolith is a standalone frontend framework. A component is a function that runs
 
 ## JSX projects
 
-In `.tsx` and `.jsx` files the same templates are spelled as JSX, lowered to the same `html` calls by `zerolith dev`, `zerolith build`, and `@zerolith/vite`. Write `class`, not `className`; `on:click={handler}` for events; `prop:value={signal}` for properties; `bool:disabled={flag}` for boolean attributes. Lists and conditions are still `each` and `when`, called as functions; there is no `<For>` or `<Show>`. The rule about binding the signal holds unchanged.
+In `.tsx` and `.jsx` files the same templates are spelled as JSX, lowered to the same `html` calls by `zerolith dev`, `zerolith build`, and `@zerolith/vite`, and to `svg` calls for a component of SVG shapes. Write `class`, not `className`; `on:click={handler}` for events; `prop:value={signal}` for properties; `bool:disabled={flag}` for boolean attributes. Lists and conditions are still `each` and `when`, called as functions; there is no `<For>` or `<Show>`. The rule about binding the signal holds unchanged.
 
 ## What the renderer refuses
 

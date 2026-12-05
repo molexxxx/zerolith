@@ -28,7 +28,7 @@ export default defineConfig({
 });
 ```
 
-Vitest reads each module through Vite, not through `zerolith dev`, so the plugin from `@zerolith/vite` gives it what the command line gives the browser: JSX lowered to `html` calls, and a stylesheet imported with `?scoped` turned into the styles a component binds. `hot: false` leaves out hot module replacement, which belongs to a page in development, not to a test. `npm test` runs the tests in `test/`, after `npx playwright install chromium` has run once, and `npm run check` runs the type check, the linter, the tests, and the build.
+Vitest reads each module through Vite, not through `zerolith dev`, so the plugin from `@zerolith/vite` gives it what the command line gives the browser: JSX lowered to `html` and `svg` calls, and a stylesheet imported with `?scoped` turned into the styles a component binds. `hot: false` leaves out hot module replacement, which belongs to a page in development, not to a test. `npm test` runs the tests in `test/`, after `npx playwright install chromium` has run once, and `npm run check` runs the type check, the linter, the tests, and the build.
 
 > [!NOTE]
 > In the browser, Vitest runs a component's stylesheets as the page would. A test that runs in Node instead, such as a test of server rendering, gets an empty stylesheet for every CSS import unless the config sets `test.css` to `true`, so its `?scoped` rules are empty while the scope classes stay the same.

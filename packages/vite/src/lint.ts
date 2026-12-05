@@ -35,7 +35,7 @@ interface CallExpression extends AstNode
     arguments: AstNode[];
 }
 
-const TAGS: ReadonlySet<string> = new Set(["html", "__zl_html"]);
+const TAGS: ReadonlySet<string> = new Set(["html", "__zl_html", "__zl_svg"]);
 const FUNCTIONS = new Set(["ArrowFunctionExpression", "FunctionExpression"]);
 const HOLE = "\u0000";
 
@@ -75,7 +75,7 @@ function inContent(before: string): boolean
     return open === -1 || before.slice(open).includes(">");
 }
 
-/** The tags a module's templates are read under: `html`, the binding the JSX lowering imports it under, and `svg` where the module imports it under that name from zerolith, since other libraries name a tag `svg` too. */
+/** The tags a module's templates are read under: `html`, the bindings the JSX lowering imports `html` and `svg` under, and `svg` where the module imports it under that name from zerolith, since other libraries name a tag `svg` too. */
 function tagsOf(body: AstNode[]): ReadonlySet<string>
 {
     for (const statement of body)

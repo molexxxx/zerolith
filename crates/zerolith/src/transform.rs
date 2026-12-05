@@ -4,6 +4,7 @@
 //! mirroring the Vite plugin so both produce the same `html` calls, then
 //! type stripping through oxc's transformer and code generation.
 
+use std::cell::Cell;
 use std::fmt;
 use std::path::Path;
 
@@ -28,6 +29,71 @@ use oxc_transformer::{TransformOptions, Transformer};
 
 /// The binding the lowered code imports `html` under, chosen not to clash with user code.
 pub const HTML_BINDING: &str = "__zl_html";
+
+/// The binding the lowered code imports `svg` under, for a tree of elements only SVG has.
+pub const SVG_BINDING: &str = "__zl_svg";
+
+/// Elements only SVG has; a tree with one of them at its top, and none only HTML has, lowers to `svg`, so a component's shapes are created as SVG. `svg` itself, which starts SVG content in an `html` template, is not among them.
+const SVG_ONLY: [&str; 58] = [
+    "animate",
+    "animateMotion",
+    "animateTransform",
+    "circle",
+    "clipPath",
+    "defs",
+    "desc",
+    "ellipse",
+    "feBlend",
+    "feColorMatrix",
+    "feComponentTransfer",
+    "feComposite",
+    "feConvolveMatrix",
+    "feDiffuseLighting",
+    "feDisplacementMap",
+    "feDistantLight",
+    "feDropShadow",
+    "feFlood",
+    "feFuncA",
+    "feFuncB",
+    "feFuncG",
+    "feFuncR",
+    "feGaussianBlur",
+    "feImage",
+    "feMerge",
+    "feMergeNode",
+    "feMorphology",
+    "feOffset",
+    "fePointLight",
+    "feSpecularLighting",
+    "feSpotLight",
+    "feTile",
+    "feTurbulence",
+    "filter",
+    "foreignObject",
+    "g",
+    "image",
+    "line",
+    "linearGradient",
+    "marker",
+    "mask",
+    "metadata",
+    "mpath",
+    "path",
+    "pattern",
+    "polygon",
+    "polyline",
+    "radialGradient",
+    "rect",
+    "set",
+    "stop",
+    "switch",
+    "symbol",
+    "text",
+    "textPath",
+    "tspan",
+    "use",
+    "view",
+];
 
 /// Why a source could not be transformed.
 #[derive(Debug)]
@@ -183,6 +249,49 @@ fn element_name(name: &JSXElementName<'_>) -> String {
     }
 }
 
+/// Names HTML and SVG both have, which leave the choice of tag to the elements inside them.
+const SHARED: [&str; 4] = ["a", "script", "style", "title"];
+
+/// Collects the intrinsic elements a list of JSX children puts at the top of its template, through the fragments it inlines.
+fn outermost<'n, 'a>(children: &'n [JSXChild<'a>], found: &mut Vec<&'n JSXElement<'a>>) {
+    for child in children {
+        match child {
+            JSXChild::Fragment(fragment) => outermost(&fragment.children, found),
+            JSXChild::Element(element) if !is_component(&element.opening_element.name) => {
+                found.push(element);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// What the elements at the top of a template make its content: `Some(true)` for SVG when one of them is an element only SVG has and none is one only HTML has, `Some(false)` for HTML when one is only HTML's, and `None` when they leave it open, as names both have do, which look to the elements inside them, and a nested `svg`, which SVG and HTML content both hold.
+fn settle(elements: &[&JSXElement<'_>]) -> Option<bool> {
+    let mut svg = false;
+    let mut shared = Vec::new();
+    for element in elements {
+        let name = element_name(&element.opening_element.name);
+        if SVG_ONLY.contains(&name.as_str()) {
+            svg = true;
+        } else if SHARED.contains(&name.as_str()) {
+            shared.push(*element);
+        } else if name != "svg" {
+            return Some(false);
+        }
+    }
+    if svg {
+        return Some(true);
+    }
+    if shared.is_empty() {
+        return None;
+    }
+    let mut inner = Vec::new();
+    for element in shared {
+        outermost(&element.children, &mut inner);
+    }
+    settle(&inner)
+}
+
 /// Whether a tag is a component, as oxc reads it the way React does: a name that starts with a lowercase ASCII letter or holds a dash is an element, parsed as an `Identifier`, and any other name, as `<Card>`, `<_Row>`, `<$slot>`, `<ñandú>`, a member such as `<ui.Card>`, or `<this>`, is a component.
 fn is_component(name: &JSXElementName<'_>) -> bool {
     !matches!(
@@ -227,6 +336,12 @@ enum JsxNode<'n, 'a> {
 
 struct Lowering<'s> {
     source: &'s str,
+    /// Whether a tree lowered to `html`, whose binding the module then imports.
+    used_html: Cell<bool>,
+    /// Whether a tree lowered to `svg`, whose binding the module then imports.
+    used_svg: Cell<bool>,
+    /// Whether the code being lowered sits in SVG content: an `svg` template's, or an `<svg>` element's outside a `<foreignObject>`.
+    in_svg: Cell<bool>,
 }
 
 /// Collects the outermost JSX nodes under a node as edits relative to `base`.
@@ -242,7 +357,7 @@ impl<'c, 's> Collector<'c, 's> {
         if self.error.is_some() {
             return;
         }
-        match self.lowering.view(node) {
+        match self.lowering.view(node, None) {
             Ok(text) => self.edits.push(Edit {
                 start: span.start - self.base,
                 end: span.end - self.base,
@@ -284,13 +399,34 @@ impl Lowering<'_> {
         Ok(apply_edits(self.slice(span), collector.edits))
     }
 
-    /// A whole JSX tree as an `html` call, padded to the lines it replaces.
-    fn view(&self, node: JsxNode<'_, '_>) -> Result<String, TransformError> {
-        let (span, inner) = match node {
-            JsxNode::Element(element) => (element.span, self.element(element)?),
-            JsxNode::Fragment(fragment) => (fragment.span, self.children(&fragment.children)?),
+    /// A whole JSX tree as an `html` call, or an `svg` one when the elements at its top make SVG content, padded to the lines it replaces; a tree they leave open takes `settled`, a decision made for it and its siblings, or else the content it sits in.
+    fn view(&self, node: JsxNode<'_, '_>, settled: Option<bool>) -> Result<String, TransformError> {
+        let mut top = Vec::new();
+        match node {
+            JsxNode::Element(element) => {
+                if !is_component(&element.opening_element.name) {
+                    top.push(element);
+                }
+            }
+            JsxNode::Fragment(fragment) => outermost(&fragment.children, &mut top),
+        }
+        let svg = settle(&top).or(settled).unwrap_or(self.in_svg.get());
+        let outer = self.in_svg.replace(svg);
+        let lowered = match node {
+            JsxNode::Element(element) => self.element(element).map(|inner| (element.span, inner)),
+            JsxNode::Fragment(fragment) => self
+                .children(&fragment.children)
+                .map(|inner| (fragment.span, inner)),
         };
-        let call = format!("{HTML_BINDING}`{inner}`");
+        self.in_svg.set(outer);
+        let (span, inner) = lowered?;
+        if svg {
+            self.used_svg.set(true);
+        } else {
+            self.used_html.set(true);
+        }
+        let tag = if svg { SVG_BINDING } else { HTML_BINDING };
+        let call = format!("{tag}`{inner}`");
         let original_lines = self.slice(span).matches('\n').count();
         let padding = original_lines.saturating_sub(call.matches('\n').count());
         Ok(format!("({call}{})", "\n".repeat(padding)))
@@ -330,10 +466,12 @@ impl Lowering<'_> {
             }
             return Ok(format!("{markup}></{tag}>"));
         }
-        Ok(format!(
-            "{markup}>{}</{tag}>",
-            self.children(&element.children)?
-        ))
+        let outer = self
+            .in_svg
+            .replace(tag == "svg" || (tag != "foreignObject" && self.in_svg.get()));
+        let children = self.children(&element.children);
+        self.in_svg.set(outer);
+        Ok(format!("{markup}>{}</{tag}>", children?))
     }
 
     fn attribute(&self, attribute: &JSXAttribute<'_>) -> Result<String, TransformError> {
@@ -351,11 +489,11 @@ impl Lowering<'_> {
             }
             Some(JSXAttributeValue::Element(element)) => Ok(format!(
                 "{name}=${{{}}}",
-                self.view(JsxNode::Element(element))?
+                self.view(JsxNode::Element(element), None)?
             )),
             Some(JSXAttributeValue::Fragment(fragment)) => Ok(format!(
                 "{name}=${{{}}}",
-                self.view(JsxNode::Fragment(fragment))?
+                self.view(JsxNode::Fragment(fragment), None)?
             )),
         }
     }
@@ -385,7 +523,12 @@ impl Lowering<'_> {
         Ok(markup)
     }
 
-    fn child_value(&self, child: &JSXChild<'_>) -> Result<Option<String>, TransformError> {
+    /// A child as a JavaScript value, for the `children` prop of a component, whose element children were settled together as `settled`.
+    fn child_value(
+        &self,
+        child: &JSXChild<'_>,
+        settled: Option<bool>,
+    ) -> Result<Option<String>, TransformError> {
         Ok(match child {
             JSXChild::Text(text) => {
                 let cleaned = clean_text(&text.value);
@@ -395,8 +538,8 @@ impl Lowering<'_> {
                     Some(json(&cleaned))
                 }
             }
-            JSXChild::Element(element) => Some(self.view(JsxNode::Element(element))?),
-            JSXChild::Fragment(fragment) => Some(self.view(JsxNode::Fragment(fragment))?),
+            JSXChild::Element(element) => Some(self.view(JsxNode::Element(element), settled)?),
+            JSXChild::Fragment(fragment) => Some(self.view(JsxNode::Fragment(fragment), settled)?),
             JSXChild::ExpressionContainer(container) => {
                 match container.expression.as_expression() {
                     Some(expression) => Some(self.expression(expression)?),
@@ -441,19 +584,22 @@ impl Lowering<'_> {
                             }
                         }
                         Some(JSXAttributeValue::Element(inner)) => {
-                            self.view(JsxNode::Element(inner))?
+                            self.view(JsxNode::Element(inner), None)?
                         }
                         Some(JSXAttributeValue::Fragment(inner)) => {
-                            self.view(JsxNode::Fragment(inner))?
+                            self.view(JsxNode::Fragment(inner), None)?
                         }
                     };
                     entries.push(format!("{quoted}: {value}"));
                 }
             }
         }
+        let mut top = Vec::new();
+        outermost(&element.children, &mut top);
+        let settled = settle(&top);
         let mut values = Vec::new();
         for child in &element.children {
-            if let Some(value) = self.child_value(child)? {
+            if let Some(value) = self.child_value(child, settled)? {
                 values.push(value);
             }
         }
@@ -471,7 +617,6 @@ impl Lowering<'_> {
     }
 }
 
-/// Lowers every JSX expression in a module to `html` calls and imports `html` under a private name; a module without JSX comes back unchanged.
 /// The offset just past a module's directive prologue, such as `"use strict";` or `"use client";`, where an added import goes, since a directive stays a directive only before every other statement; 0 for a module with none.
 pub(crate) fn prologue_end(program: &Program<'_>) -> u32 {
     program
@@ -480,6 +625,7 @@ pub(crate) fn prologue_end(program: &Program<'_>) -> u32 {
         .map_or(0, |directive| directive.span.end)
 }
 
+/// Lowers every JSX expression in a module to `html` calls, or `svg` calls for a tree of SVG shapes, and imports each tag it uses under a private name; a module without JSX comes back unchanged.
 pub fn lower_jsx(source: &str, source_type: SourceType) -> Result<String, TransformError> {
     if !source.contains('<') {
         return Ok(source.to_string());
@@ -489,7 +635,12 @@ pub fn lower_jsx(source: &str, source_type: SourceType) -> Result<String, Transf
     if let Some(error) = parse_errors(parsed.diagnostics, source) {
         return Err(error);
     }
-    let lowering = Lowering { source };
+    let lowering = Lowering {
+        source,
+        used_html: Cell::new(false),
+        used_svg: Cell::new(false),
+        in_svg: Cell::new(false),
+    };
     let mut collector = Collector {
         lowering: &lowering,
         base: 0,
@@ -508,7 +659,17 @@ pub fn lower_jsx(source: &str, source_type: SourceType) -> Result<String, Transf
     edits.push(Edit {
         start: head,
         end: head,
-        text: format!("import {{ html as {HTML_BINDING} }} from \"zerolith\"; "),
+        text: format!(
+            "import {{ {} }} from \"zerolith\"; ",
+            [
+                (lowering.used_html.get(), format!("html as {HTML_BINDING}")),
+                (lowering.used_svg.get(), format!("svg as {SVG_BINDING}")),
+            ]
+            .into_iter()
+            .filter_map(|(used, tag)| used.then_some(tag))
+            .collect::<Vec<_>>()
+            .join(", ")
+        ),
     });
     Ok(apply_edits(source, edits))
 }
@@ -535,6 +696,77 @@ mod tests {
 
     fn lower(source: &str) -> String {
         lower_jsx(source, SourceType::tsx()).unwrap()
+    }
+
+    #[test]
+    fn lowers_a_tree_of_svg_only_elements_to_svg_importing_it_where_used() {
+        assert_eq!(
+            lower("const Dot = (r) => <circle r={r} />;"),
+            "import { svg as __zl_svg } from \"zerolith\"; const Dot = (r) => (__zl_svg`<circle r=${r}></circle>`);"
+        );
+        assert_eq!(
+            lower("const v = <><rect /><text>a</text>{label}</>;"),
+            "import { svg as __zl_svg } from \"zerolith\"; const v = (__zl_svg`<rect></rect><text>a</text>${label}`);"
+        );
+        assert_eq!(
+            lower("const v = <g>{items.map((item) => <circle r={item} />)}</g>;"),
+            "import { svg as __zl_svg } from \"zerolith\"; const v = (__zl_svg`<g>${items.map((item) => (__zl_svg`<circle r=${item}></circle>`))}</g>`);"
+        );
+        assert_eq!(
+            lower("const v = <><Dot r={1} /><circle /></>; const w = <p>{v}</p>;"),
+            "import { html as __zl_html, svg as __zl_svg } from \"zerolith\"; const v = (__zl_svg`${Dot({ r: 1 })}<circle></circle>`); const w = (__zl_html`<p>${v}</p>`);"
+        );
+        assert_eq!(
+            lower("const v = <><title>Pin</title><circle r=\"3\" /></>;"),
+            "import { svg as __zl_svg } from \"zerolith\"; const v = (__zl_svg`<title>Pin</title><circle r=\"3\"></circle>`);"
+        );
+        for svg in [
+            "const v = <a href=\"#x\"><text>a</text></a>;",
+            "const v = <><><circle /></></>;",
+        ] {
+            assert!(
+                lower(svg).starts_with("import { svg as __zl_svg } from \"zerolith\"; "),
+                "{svg}"
+            );
+        }
+        for mixed in [
+            "const v = <><rect /><p /></>;",
+            "const v = <><><p /></><circle /></>;",
+            "const v = <a href=\"#x\"><span>a</span></a>;",
+            "const v = <title>t</title>;",
+            "const v = <svg><circle /></svg>;",
+            "const v = <><Dot /></>;",
+        ] {
+            assert!(
+                lower(mixed).starts_with("import { html as __zl_html } from \"zerolith\"; "),
+                "{mixed}"
+            );
+        }
+    }
+
+    #[test]
+    fn lowers_an_open_tree_by_where_it_sits_and_a_components_children_together() {
+        assert!(
+            lower("const v = <svg>{tip && <title>{tip}</title>}</svg>;")
+                .contains("(__zl_html`<svg>${tip && (__zl_svg`<title>${tip}</title>`)}</svg>`)")
+        );
+        assert!(
+            lower("const v = <Chart><title>Sales</title><rect /></Chart>;").contains(
+                "Chart({ children: [(__zl_svg`<title>Sales</title>`), (__zl_svg`<rect></rect>`)] })"
+            )
+        );
+        assert!(
+            lower("const v = <><svg viewBox=\"0 0 8 8\"><path d=\"M0 0\" /></svg><circle r=\"2\" /></>;")
+                .contains("(__zl_svg`<svg viewBox=\"0 0 8 8\"><path d=\"M0 0\"></path></svg><circle r=\"2\"></circle>`)")
+        );
+        assert!(
+            lower("const v = <svg><foreignObject>{note && <title>{note}</title>}</foreignObject></svg>;")
+                .contains("(__zl_html`<title>${note}</title>`)")
+        );
+        assert!(
+            lower("const Link = ({ href, children }) => <a href={href}>{children}</a>;")
+                .starts_with("import { html as __zl_html } from \"zerolith\"; ")
+        );
     }
 
     #[test]

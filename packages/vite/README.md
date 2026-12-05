@@ -12,7 +12,7 @@ export default defineConfig({
 });
 ```
 
-- **JSX.** `.jsx` and `.tsx` files are lowered to the `html` calls they stand for, so nothing from JSX reaches the browser. `jsx: false` leaves them to Vite.
+- **JSX.** `.jsx` and `.tsx` files are lowered to the `html` calls they stand for, and to `svg` calls for SVG shapes, so nothing from JSX reaches the browser. `jsx: false` leaves them to Vite.
 - **Scoped stylesheets.** `import card from "./card.css?scoped"` gives the styles a `css` literal gives, from the file as Vite's CSS pipeline processes it, and an edit to the file replaces its rules in place.
 - **Hot replacement that understands components.** In development, exported components become stable proxies to their latest version, `render` and `hydrate` roots render again after an edit, and named signals keep their values. `hot: false` leaves it out, as a test runner wants: Vitest takes `zerolith({ hot: false })` for JSX and `?scoped` stylesheets.
 - **Warnings at transform time** for a frozen `${signal.get()}` read in a template, a component bound as content without being called, and images, buttons, and frames without an accessible name, each with a diagnostic code. `lint: false` turns them off.

@@ -8,6 +8,14 @@ const _Row = (props: { label: string }) => <li>{props.label}</li>;
 const $slot = () => <slot name="extra" />;
 const ñandú = () => <p>bird</p>;
 
+const Dot = ({ r }: { r: number }) => <circle r={r} />;
+const Marks = () => (
+    <>
+        <Dot r={1} />
+        <rect width="2" height="2" />
+    </>
+);
+
 export function App()
 {
     return (

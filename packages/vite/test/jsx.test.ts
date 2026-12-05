@@ -42,6 +42,32 @@ describe("lowerJsx", () =>
         expect(lower("const v = <svg><path d=\"a\" /><path d=\"b\" /></svg>;")).toBe(`${HEAD}const v = (__zl_html\`<svg><path d="a"></path><path d="b"></path></svg>\`);`);
     });
 
+    it("lowers a tree whose outermost elements only SVG has to svg, importing svg only where it is used", () =>
+    {
+        expect(lower("const Dot = (r) => <circle r={r} />;")).toBe("import { svg as __zl_svg } from \"zerolith\"; const Dot = (r) => (__zl_svg`<circle r=${r}></circle>`);");
+        expect(lower("const v = <><rect /><text>a</text>{label}</>;")).toBe("import { svg as __zl_svg } from \"zerolith\"; const v = (__zl_svg`<rect></rect><text>a</text>${label}`);");
+        expect(lower("const v = <g>{items.map((item) => <circle r={item} />)}</g>;")).toBe("import { svg as __zl_svg } from \"zerolith\"; const v = (__zl_svg`<g>${items.map((item) => (__zl_svg`<circle r=${item}></circle>`))}</g>`);");
+        expect(lower("const v = <svg><Dot r={1} /><linearGradient id=\"g\" /></svg>;")).toBe(`${HEAD}const v = (__zl_html\`<svg>\${Dot({ r: 1 })}<linearGradient id="g"></linearGradient></svg>\`);`);
+        expect(lower("const v = <><Dot r={1} /><circle /></>; const w = <p>{v}</p>;")).toBe("import { html as __zl_html, svg as __zl_svg } from \"zerolith\"; const v = (__zl_svg`${Dot({ r: 1 })}<circle></circle>`); const w = (__zl_html`<p>${v}</p>`);");
+        expect(lower("const v = <><title>Pin</title><circle r=\"3\" /></>;")).toBe("import { svg as __zl_svg } from \"zerolith\"; const v = (__zl_svg`<title>Pin</title><circle r=\"3\"></circle>`);");
+        expect(lower("const v = <a href=\"#x\"><text>a</text></a>;")?.startsWith("import { svg as __zl_svg }")).toBe(true);
+        expect(lower("const v = <><><circle /></></>;")?.startsWith("import { svg as __zl_svg }")).toBe(true);
+        for (const mixed of ["const v = <><rect /><p /></>;", "const v = <><><p /></><circle /></>;", "const v = <a href=\"#x\"><span>a</span></a>;", "const v = <title>t</title>;", "const v = <><Dot /></>;"])
+        {
+            expect(lower(mixed)?.startsWith(HEAD), mixed).toBe(true);
+        }
+    });
+
+    it("lowers a tree its own elements leave open by where it sits, and a component's children together", () =>
+    {
+        const nested = lower("const v = <svg>{tip && <title>{tip}</title>}</svg>;") ?? "";
+        expect(nested).toContain("(__zl_html`<svg>${tip && (__zl_svg`<title>${tip}</title>`)}</svg>`)");
+        expect(lower("const v = <Chart><title>Sales</title><rect /></Chart>;")).toContain("Chart({ children: [(__zl_svg`<title>Sales</title>`), (__zl_svg`<rect></rect>`)] })");
+        expect(lower("const v = <><svg viewBox=\"0 0 8 8\"><path d=\"M0 0\" /></svg><circle r=\"2\" /></>;")).toContain("(__zl_svg`<svg viewBox=\"0 0 8 8\"><path d=\"M0 0\"></path></svg><circle r=\"2\"></circle>`)");
+        expect(lower("const v = <svg><foreignObject>{note && <title>{note}</title>}</foreignObject></svg>;")).toContain("(__zl_html`<title>${note}</title>`)");
+        expect(lower("const Link = ({ href, children }) => <a href={href}>{children}</a>;")?.startsWith(HEAD)).toBe(true);
+    });
+
     it("maps the namespaces to the binding forms and keeps static attributes as markup", () =>
     {
         const out = lower("const v = <input id={id} prop:value={name} on:input={handle} bool:disabled={pending} ref={box} attr:title={t} autofocus data-x='1' />;\n");

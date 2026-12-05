@@ -12,7 +12,7 @@ zerolith runs under Vite without a plugin. The packages are plain ES modules, an
 | The plugin adds | Where |
 | --- | --- |
 | Hot replacement that swaps components in place and keeps named signals | The dev server |
-| JSX lowered to `html` calls | Both |
+| JSX lowered to `html` calls, or `svg` calls for SVG shapes | Both |
 | Stylesheets imported with `?scoped`, through Vite's own CSS pipeline, with edits applied in place | Both |
 | Warnings for frozen reads and accessibility defects in templates | The dev server |
 | The template prepare pass, which drops the scanner from the bundle | `vite build` |

@@ -18,8 +18,8 @@ use oxc_span::SourceType;
 
 use crate::transform::parse_errors;
 
-/// The tags the lint reads in every module: `html`, and the binding the JSX lowering imports it under; `svg` is read where the module imports it from zerolith.
-const TAGS: [&str; 2] = ["html", "__zl_html"];
+/// The tags the lint reads in every module: `html`, and the bindings the JSX lowering imports `html` and `svg` under; `svg` is read where the module imports it from zerolith.
+const TAGS: [&str; 3] = ["html", "__zl_html", "__zl_svg"];
 
 /// What stands in for an expression when the markup of a template is read as one string.
 const HOLE: char = '\u{0}';
@@ -386,6 +386,13 @@ mod tests {
         assert_eq!(
             codes(
                 "import { signal, svg } from \"zerolith\";\nconst r = signal(1);\nexport const dot = svg`<circle r=${r.get()}></circle>`;\n",
+                SourceType::mjs()
+            ),
+            vec!["template_frozen_read"]
+        );
+        assert_eq!(
+            codes(
+                "import { svg as __zl_svg } from \"zerolith\";\nexport const Dot = (r) => (__zl_svg`<circle r=${r.get()}></circle>`);\n",
                 SourceType::mjs()
             ),
             vec!["template_frozen_read"]
