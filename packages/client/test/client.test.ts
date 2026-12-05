@@ -1,6 +1,6 @@
 import { getEventListeners } from "node:events";
 import { describe, expect, it, vi } from "vitest";
-import { signal } from "zerolith";
+import { ZerolithError, signal } from "zerolith";
 import { type Client, type RouteTable, type Transport, ProblemError, createClient } from "@zerolith/client";
 import { type Api, type NotePage, routes } from "./fixtures/notes.api.ts";
 
@@ -730,5 +730,169 @@ describe("requests and responses at the edges", () =>
         const failure = await api.call("getNote", { params: { id: "a" } }).catch((error: unknown) => error);
         expect(failure).toBeInstanceOf(ProblemError);
         expect((failure as ProblemError).problem).toEqual({ status: 404, title: "No such note" });
+    });
+});
+
+/** A transport that never answers and ignores the request's signal, as a stub or a stalled bridge can. */
+function stalled(requests: Request[]): Transport
+{
+    return (request) =>
+    {
+        requests.push(request);
+        return new Promise<Response>(() => undefined);
+    };
+}
+
+/** An empty page of notes. */
+function empty(): Response
+{
+    return Response.json({ items: [], next: null });
+}
+
+describe("timeouts and fetch settings", () =>
+{
+    it("rejects a call past the client's timeout with request_timed_out under a transport that ignores signals, and aborts the request's signal with the same error", async () =>
+    {
+        const requests: Request[] = [];
+        const api = createClient<Api>(routes, { baseUrl: "https://api.test", transport: stalled(requests), timeout: 20 });
+        const failure: unknown = await api.call("listNotes", {}).catch((error: unknown) => error);
+        expect(failure).toBeInstanceOf(ZerolithError);
+        expect((failure as ZerolithError).diagnostic.code).toBe("request_timed_out");
+        expect((failure as ZerolithError).diagnostic.args).toEqual({ method: "GET", ms: 20 });
+        expect(requests[0]?.signal.aborted).toBe(true);
+        expect(requests[0]?.signal.reason).toBe(failure);
+    });
+
+    it("takes a call's timeout over the client's, and 0 for none", async () =>
+    {
+        const api = createClient<Api>(routes, { baseUrl: "https://api.test", transport: stalled([]), timeout: 60_000 });
+        const quick: unknown = await api.call("listNotes", {}, { timeout: 20 }).catch((error: unknown) => error);
+        expect((quick as ZerolithError).diagnostic.args).toEqual({ method: "GET", ms: 20 });
+        const slow = createClient<Api>(routes, {
+            baseUrl: "https://api.test",
+            timeout: 5,
+            transport: async () =>
+            {
+                await new Promise((resolve) => setTimeout(resolve, 30));
+                return empty();
+            }
+        });
+        await expect(slow.call("listNotes", {}, { timeout: 0 })).resolves.toEqual({ items: [], next: null });
+    });
+
+    it("leaves the client's limit in place for a call's timeout that is not a number or is negative", async () =>
+    {
+        const api = createClient<Api>(routes, { baseUrl: "https://api.test", transport: stalled([]), timeout: 20 });
+        for (const timeout of [Number.NaN, -1])
+        {
+            const failure: unknown = await api.call("listNotes", {}, { timeout }).catch((error: unknown) => error);
+            expect((failure as ZerolithError).diagnostic.args).toEqual({ method: "GET", ms: 20 });
+        }
+    });
+
+    it("times out a body that stops arriving, and releases a response that comes after the call gave up", async () =>
+    {
+        const reading = createClient<Api>(routes, {
+            baseUrl: "https://api.test",
+            timeout: 20,
+            transport: async () => new Response(new ReadableStream({ start: () => undefined }), { headers: { "content-type": "application/json" } })
+        });
+        const failure: unknown = await reading.call("listNotes", {}).catch((error: unknown) => error);
+        expect((failure as ZerolithError).diagnostic.code).toBe("request_timed_out");
+        let canceled = false;
+        let answer: ((response: Response) => void) | undefined;
+        const late = createClient<Api>(routes, {
+            baseUrl: "https://api.test",
+            timeout: 20,
+            transport: () => new Promise<Response>((resolve) =>
+            {
+                answer = resolve;
+            })
+        });
+        await expect(late.call("listNotes", {})).rejects.toBeInstanceOf(ZerolithError);
+        answer?.(new Response(new ReadableStream({ cancel: () =>
+        {
+            canceled = true;
+        } }), { headers: { "content-type": "application/json" } }));
+        await vi.waitFor(() => expect(canceled).toBe(true));
+    });
+
+    it("rejects an opaque response, as no-cors and a manual redirect give, with a problem of status 0", async () =>
+    {
+        const api = createClient<Api>(routes, { baseUrl: "https://api.test", transport: async () => Response.error(), timeout: 60_000 });
+        const failure: unknown = await api.call("listNotes", {}).catch((error: unknown) => error);
+        expect(failure).toBeInstanceOf(ProblemError);
+        expect((failure as ProblemError).problem.status).toBe(0);
+    });
+
+    it("sets no limit for a timeout that is not positive or that a timer cannot hold", async () =>
+    {
+        for (const timeout of [Number.NaN, -1, Number.POSITIVE_INFINITY, 2_147_483_648])
+        {
+            const api = createClient<Api>(routes, {
+                baseUrl: "https://api.test",
+                timeout,
+                transport: async () =>
+                {
+                    await new Promise((resolve) => setTimeout(resolve, 10));
+                    return empty();
+                }
+            });
+            await expect(api.call("listNotes", {})).resolves.toEqual({ items: [], next: null });
+        }
+    });
+
+    it("rejects at once with the caller's reason when its signal aborts during a call with a timeout, under a transport that ignores signals", async () =>
+    {
+        const requests: Request[] = [];
+        const api = createClient<Api>(routes, { baseUrl: "https://api.test", transport: stalled(requests), timeout: 60_000 });
+        const caller = new AbortController();
+        const pending = api.call("listNotes", {}, { signal: caller.signal });
+        const reason = new Error("left the page");
+        caller.abort(reason);
+        await expect(pending).rejects.toBe(reason);
+        expect(requests[0]?.signal.reason).toBe(reason);
+        expect(getEventListeners(caller.signal, "abort")).toHaveLength(0);
+    });
+
+    it("does not call the transport for a call with a timeout whose signal has already aborted", async () =>
+    {
+        const requests: Request[] = [];
+        const api = createClient<Api>(routes, { baseUrl: "https://api.test", transport: stalled(requests), timeout: 60_000 });
+        const reason = new Error("gone");
+        await expect(api.call("listNotes", {}, { signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
+        expect(requests).toHaveLength(0);
+    });
+
+    it("clears its timer and stops listening to the caller once a call with a timeout settles", async () =>
+    {
+        vi.useFakeTimers();
+        try
+        {
+            const api = createClient<Api>(routes, { baseUrl: "https://api.test", timeout: 60_000, transport: async () => empty() });
+            const caller = new AbortController();
+            await api.call("listNotes", {}, { signal: caller.signal });
+            expect(vi.getTimerCount()).toBe(0);
+            expect(getEventListeners(caller.signal, "abort")).toHaveLength(0);
+        }
+        finally
+        {
+            vi.useRealTimers();
+        }
+    });
+
+    it("passes the call's fetch settings to the request", () =>
+    {
+        const api = createClient<Api>(routes, { baseUrl: "https://api.test" });
+        const request = api.request("listNotes", {}, { cache: "no-store", credentials: "include", integrity: "sha256-abc", keepalive: true, mode: "same-origin", redirect: "error", referrer: "", referrerPolicy: "no-referrer" });
+        expect([request.cache, request.credentials, request.integrity, request.keepalive, request.mode, request.redirect, request.referrer, request.referrerPolicy]).toEqual(["no-store", "include", "sha256-abc", true, "same-origin", "error", "", "no-referrer"]);
+    });
+
+    it("fails a query's run past its timeout with request_timed_out", async () =>
+    {
+        const api = createClient<Api>(routes, { baseUrl: "https://api.test", transport: stalled([]), timeout: 20 });
+        const notes = api.query("listNotes", () => ({}));
+        await vi.waitFor(() => expect(notes.error.get()).toBeInstanceOf(ZerolithError));
+        expect((notes.error.get() as ZerolithError).diagnostic.code).toBe("request_timed_out");
     });
 });

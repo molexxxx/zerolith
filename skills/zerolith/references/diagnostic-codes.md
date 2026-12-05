@@ -160,6 +160,12 @@ Cause: A ref binding received something other than a writable signal or a functi
 
 Fix: Pass a signal created with signal<Element | undefined>(undefined) or a callback that receives the element.
 
+## request_timed_out
+
+Cause: A request through @zerolith/client did not finish within its timeout, the call's or the client's, so the client aborted its signal and the call failed.
+
+Fix: Raise timeout for an endpoint that is slow by nature, or pass timeout: 0 to a call that may run long, such as a large upload.
+
 ## resource_timed_out
 
 Cause: A run of the resource's loader did not settle within the timeout, so its abort signal fired and the run failed.

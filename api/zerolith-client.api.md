@@ -17,6 +17,16 @@ interface CallOptions
 {
     signal?: AbortSignal
     headers?: HeadersInit
+    timeout?: number
+    cache?: RequestCache
+    credentials?: RequestCredentials
+    integrity?: string
+    keepalive?: boolean
+    mode?: RequestMode
+    priority?: "high" | "low" | "auto"
+    redirect?: RequestRedirect
+    referrer?: string
+    referrerPolicy?: ReferrerPolicy
 }
 
 interface Client<A extends Contract<A>>
@@ -31,6 +41,7 @@ interface ClientOptions
     baseUrl?: string
     transport?: Transport
     headers?: HeadersInit | (() => HeadersInit)
+    timeout?: number
 }
 
 interface Operation

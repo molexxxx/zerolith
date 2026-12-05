@@ -4,6 +4,10 @@ Every package in this repository is released together and carries the same versi
 
 ## Unreleased
 
+### Added
+
+- `@zerolith/client`: a `timeout` for the client and for each call. Past it, the request's signal aborts and the call rejects with the new diagnostic code `request_timed_out`, under any transport, and a caller's abort during such a call rejects it at once with the signal's reason; a call's `timeout` of 0 turns the client's off. Each call also takes fetch's settings, `cache`, `credentials`, `integrity`, `keepalive`, `mode`, `priority`, `redirect`, `referrer`, and `referrerPolicy`, which go to its `Request`. A call without a timeout is sent as before.
+
 ### Changed
 
 - `zerolith`: signals, computed values, effects, bindings, and a list's rows hold fewer fields. A signal or a computed value keeps an equality function only when its options give one, and calls it as a plain function, without the signal as `this`; an effect keeps a cleanup only when its function returned one, and a binding no longer holds a cleanup or a mark for a failed run; and the mark the dev tools put on their own scopes is set only on those, so a list's rows hold less memory. The memory rows of the [benchmarks](benchmarks/README.md), written from each release's run, show the result.

@@ -89,7 +89,8 @@ export type DiagnosticCode =
     | "state_store_assigned"
     | "state_store_path_missing"
     | "in_view_options_invalid"
-    | "resource_timed_out";
+    | "resource_timed_out"
+    | "request_timed_out";
 
 /** Builds the full diagnostic record for a catalog code, for `report` or for a `ZerolithError`; a first-party package warns through it as the runtime does. */
 export function diagnostic(code: DiagnosticCode, severity: DiagnosticSeverity, args?: DiagnosticArgs): Diagnostic

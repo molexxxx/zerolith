@@ -238,5 +238,10 @@ export const diagnosticCatalog: Readonly<Partial<Record<DiagnosticCode, Diagnost
     {
         cause: "A run of the resource's loader did not settle within the timeout, so its abort signal fired and the run failed.",
         fix: "Pass the loader's abort signal to fetch so the request itself stops, raise the timeout for a slow backend, or add retry so a run that fails now and then is tried again."
+    },
+    request_timed_out:
+    {
+        cause: "A request through @zerolith/client did not finish within its timeout, the call's or the client's, so the client aborted its signal and the call failed.",
+        fix: "Raise timeout for an endpoint that is slow by nature, or pass timeout: 0 to a call that may run long, such as a large upload."
     }
 };

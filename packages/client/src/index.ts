@@ -4,7 +4,7 @@
  * OpenAPI document; the client itself knows nothing about the server beyond
  * its paths. Failures are RFC 9457 problems, thrown as `ProblemError`.
  */
-import { PROBLEM_MEDIA_TYPE, type Problem, type Resource, isProblem, resource } from "zerolith";
+import { PROBLEM_MEDIA_TYPE, type Problem, type Resource, ZerolithError, diagnostic, isProblem, resource } from "zerolith";
 import { release } from "./release.js";
 
 /**
@@ -43,13 +43,33 @@ export type Input<Op extends Operation> = Omit<Op, "method" | "path" | "output">
 /** What a call resolves to. */
 export type Output<Op extends Operation> = Op["output"];
 
-/** Per-call options. */
+/** Per-call options. The fetch settings act where fetch sends the request; a message port or a transport that answers in process does not read them. */
 export interface CallOptions
 {
-    /** Becomes the request's `signal`, so aborting it rejects the call under `fetch` or `portTransport`; `query` joins it with the resource's own signal, keeping the reason of whichever aborts. */
+    /** Becomes the request's `signal`, so aborting it rejects the call under `fetch` or `portTransport`, and under any transport when the call has a timeout, at once and with its reason; `query` joins it with the resource's own signal, keeping the reason of whichever aborts. */
     signal?: AbortSignal;
     /** Headers for this call, set over the client's `headers` so that a name in both takes this value; a `content-type` is left out for a `FormData` body, whose boundary the platform writes. */
     headers?: HeadersInit;
+    /** Milliseconds this call may take, in place of the client's `timeout`; 0 gives it no limit, and a value that is not a number or is negative leaves the client's in place. `request` sends nothing, so it starts no timer. */
+    timeout?: number;
+    /** How the request uses the HTTP cache, as fetch takes it. */
+    cache?: RequestCache;
+    /** Whether cookies and HTTP authentication go with the request, as fetch takes it; same-origin unless set. */
+    credentials?: RequestCredentials;
+    /** Subresource integrity metadata the response body must match, as fetch takes it. */
+    integrity?: string;
+    /** Lets the request outlive the page, as fetch takes it, for a report sent while the page unloads. */
+    keepalive?: boolean;
+    /** Which origins the request may reach, as fetch takes it; no-cors gives an opaque response, which the client reports as a problem with status 0. */
+    mode?: RequestMode;
+    /** How the browser ranks the request among others, as fetch takes it. */
+    priority?: "high" | "low" | "auto";
+    /** How a redirect is handled, as fetch takes it: error fails the call on one, which keeps a custom secret header from following it, and manual gives an opaque redirect, which the client reports as a problem with status 0. */
+    redirect?: RequestRedirect;
+    /** The request's referrer, as fetch takes it; the empty string sends none. */
+    referrer?: string;
+    /** The referrer policy, as fetch takes it, such as no-referrer. */
+    referrerPolicy?: ReferrerPolicy;
 }
 
 type InputArgs<Op extends Operation> = Record<never, never> extends Input<Op> ? [input?: Input<Op>, options?: CallOptions] : [input: Input<Op>, options?: CallOptions];
@@ -66,6 +86,8 @@ export interface ClientOptions
     transport?: Transport;
     /** Headers sent with every request, or a function returning them, for values such as a bearer token; a `content-type` among them is left out for a `FormData` body, whose boundary the platform writes, and for a `URLSearchParams` body or a `Blob` with a type, which name their own. */
     headers?: HeadersInit | (() => HeadersInit);
+    /** Milliseconds a request may take before its signal aborts and the call rejects with `request_timed_out`, until its body is read. No limit by default, nor for a value that is not positive or that a timer cannot hold, about 24.8 days; a call's own `timeout` takes its place. */
+    timeout?: number;
 }
 
 /** Thrown for a response outside 2xx, carrying the problem the server sent or one built from the status line. */
@@ -105,6 +127,25 @@ interface LooseInput
     params?: Record<string, string | number | boolean>;
     query?: Record<string, unknown>;
     body?: unknown;
+}
+
+/** The longest delay a timer holds; browsers and Node fire a longer one at once. */
+const LONGEST_TIMER = 2_147_483_647;
+
+/** The fetch settings a call passes to its `Request` as they are. */
+const SETTINGS = ["cache", "credentials", "integrity", "keepalive", "mode", "priority", "redirect", "referrer", "referrerPolicy"] as const;
+
+/** The timeout a request runs under: the call's over the client's unless the call's is not a number or is negative, so a value read from an unset setting never lifts the client's limit; then none for 0 and for a value that is not positive or that a timer cannot hold, as `resource` reads its own. */
+function limitOf(call: number | undefined, client: number | undefined): number | undefined
+{
+    const ms = call !== undefined && call >= 0 ? call : client;
+    return ms !== undefined && ms > 0 && ms <= LONGEST_TIMER ? ms : undefined;
+}
+
+/** What an aborted signal rejects with: its reason, or an `AbortError` where the browser keeps none, as Chrome before 98 does. */
+function reasonOf(signal: AbortSignal): unknown
+{
+    return signal.reason ?? new DOMException("The request was aborted", "AbortError");
 }
 
 function isRawBody(body: unknown): body is BodyInit
@@ -184,7 +225,7 @@ function lookup(target: object, key: PropertyKey): unknown
     return typeof value === "function" ? undefined : value;
 }
 
-function buildRequest(route: { method: Method; path: string }, input: LooseInput, options: CallOptions, client: ClientOptions): Request
+function buildRequest(route: { method: Method; path: string }, input: LooseInput, options: CallOptions, client: ClientOptions, signal: AbortSignal | undefined): Request
 {
     const path = route.path.replace(/\{([^{}]+)\}/g, (_match, name: string) =>
     {
@@ -209,9 +250,16 @@ function buildRequest(route: { method: Method; path: string }, input: LooseInput
         headers.set("accept", `application/json, ${PROBLEM_MEDIA_TYPE}`);
     }
     const init: RequestInit = { method: route.method.toUpperCase(), headers };
-    if (options.signal !== undefined)
+    if (signal !== undefined)
     {
-        init.signal = options.signal;
+        init.signal = signal;
+    }
+    for (const setting of SETTINGS)
+    {
+        if (options[setting] !== undefined)
+        {
+            (init as Record<string, unknown>)[setting] = options[setting];
+        }
     }
     if (input.body !== undefined)
     {
@@ -394,19 +442,66 @@ async function settle(response: Response, method: string): Promise<unknown>
 export function createClient<A extends Contract<A>>(routes: RouteTable<A>, options: ClientOptions = {}): Client<A>
 {
     const transport: Transport = options.transport ?? ((request) => fetch(request));
-    const request = (name: keyof A, input: LooseInput | undefined, callOptions: CallOptions | undefined): Request =>
+    const request = (name: keyof A, input: LooseInput | undefined, callOptions: CallOptions | undefined, signal: AbortSignal | undefined = callOptions?.signal): Request =>
     {
         const route = lookup(routes, name) as { method: Method; path: string } | undefined;
         if (route === undefined)
         {
             throw new TypeError(`zerolith/client: unknown operation "${String(name)}"`);
         }
-        return buildRequest(route, input ?? {}, callOptions ?? {}, options);
+        return buildRequest(route, input ?? {}, callOptions ?? {}, options, signal);
     };
-    const call = async (name: keyof A, input: LooseInput | undefined, callOptions: CallOptions | undefined): Promise<unknown> =>
+    const call = async (name: keyof A, input: LooseInput | undefined, callOptions: CallOptions = {}): Promise<unknown> =>
     {
-        const sent = request(name, input, callOptions);
-        return settle(await transport(sent), sent.method);
+        const ms = limitOf(callOptions.timeout, options.timeout);
+        if (ms === undefined)
+        {
+            const sent = request(name, input, callOptions);
+            return settle(await transport(sent), sent.method);
+        }
+        const own = new AbortController();
+        const sent = request(name, input, callOptions, own.signal);
+        const caller = callOptions.signal;
+        if (caller?.aborted === true)
+        {
+            throw reasonOf(caller);
+        }
+        let stop!: (reason: unknown) => void;
+        const stopped = new Promise<never>((_resolve, reject) =>
+        {
+            stop = (reason: unknown): void =>
+            {
+                reject(reason);
+                own.abort(reason);
+            };
+        });
+        const follow = (): void =>
+        {
+            if (caller !== undefined)
+            {
+                stop(reasonOf(caller));
+            }
+        };
+        caller?.addEventListener("abort", follow, { once: true });
+        const timer = setTimeout(() => stop(new ZerolithError(diagnostic("request_timed_out", "error", { method: sent.method, ms }))), ms);
+        const read = transport(sent).then((response) =>
+        {
+            if (own.signal.aborted)
+            {
+                release(response);
+                return stopped;
+            }
+            return settle(response, sent.method);
+        });
+        try
+        {
+            return await Promise.race([stopped, read]);
+        }
+        finally
+        {
+            clearTimeout(timer);
+            caller?.removeEventListener("abort", follow);
+        }
     };
     return {
         call<K extends keyof A>(name: K, ...args: InputArgs<A[K]>): Promise<Output<A[K]>>

@@ -77,6 +77,8 @@ A response outside 2xx rejects with a `ProblemError`, so one `catch` handles eve
 
 The same `Problem` type is what forms show and what the core exports, so one error shape runs through the whole application.
 
+A call that runs past its timeout fails differently: it rejects with a `ZerolithError` whose code is `request_timed_out`, since no response came to read a problem from.
+
 ## Query with signals
 
 `query` wraps an operation in a resource. The function you pass is tracked: when a signal it reads changes, the operation is called again, the previous request is aborted, and a stale result is dropped. Returning `undefined` keeps the resource idle.
@@ -92,8 +94,18 @@ The same `Problem` type is what forms show and what the core exports, so one err
 | `baseUrl` | Prepended to every path. It defaults to the empty string, the page's origin in a browser; pass an absolute URL anywhere else |
 | `headers` | Sent with every request, or computed per request when given as a function, which is where a bearer token goes; a `content-type` among them is left out for a `FormData` body, and for a `URLSearchParams` body or a `Blob` with a type, which name their own |
 | `transport` | Replaces `fetch`: a function from a `Request` to a promise of a `Response`. A test can answer in process, and an Electron renderer can forward requests over a message port |
+| `timeout` | Milliseconds a request may take, until its body is read. Past it, the request's signal aborts and the call rejects with `request_timed_out`, whatever the transport does. There is no limit by default |
 
-Each call also takes options of its own as its last argument, a `signal` and `headers` that override the client's. `request` takes the same arguments as `call` and returns the `Request` a call would send, without sending it.
+Each call also takes options of its own as its last argument:
+
+| Call option | What it does |
+| --- | --- |
+| `signal` | Aborts the call. In a call with a timeout, the call rejects at once with the signal's reason, whatever the transport does |
+| `headers` | Set over the client's, name by name |
+| `timeout` | Takes the client's place for this call; `0` gives the call no limit, as a large upload may need, and a value that is not a number or is negative leaves the client's in place |
+| `cache`, `credentials`, `integrity`, `keepalive`, `mode`, `priority`, `redirect`, `referrer`, `referrerPolicy` | Go to the call's `Request` as fetch takes them. A message port or a transport that answers in process does not read them |
+
+`request` takes the same arguments as `call` and returns the `Request` a call would send, without sending it or starting a timer.
 
 ## Over a message port
 
