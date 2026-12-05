@@ -40,8 +40,8 @@ describe("routing guide: holding a navigation", () =>
         {
             const draft = signal("");
             const saved = signal("");
-            router.guard(() => draft.get() === saved.get()
-                || confirm("Leave without saving?"));
+            router.guard((to) => draft.get() === saved.get()
+                || (to !== undefined && confirm("Leave without saving?")));
             const type = (event: Event): void =>
                 draft.set((event.target as HTMLTextAreaElement).value);
             return html`

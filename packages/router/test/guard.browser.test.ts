@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type Renderable, type Root, html, render, scope } from "zerolith";
+import { type Diagnostic, type Renderable, type Root, html, onDiagnostic, render, scope } from "zerolith";
 import { type RouteTable, type Router, createRouter, defineRoutes, route } from "@zerolith/router";
 
 let root: Root | undefined;
@@ -155,7 +155,11 @@ describe("router.guard", () =>
         expect(unload()).toBe(true);
         expect(asked).toEqual([undefined]);
         dirty = false;
+        const warned: string[] = [];
+        const off = onDiagnostic((d) => warned.push(d.code));
         expect(unload(), "a promise cannot be waited for as the tab closes").toBe(true);
+        off();
+        expect(warned).toEqual(["guard_promise_on_unload"]);
         pending();
         expect(unload()).toBe(false);
         stop();
@@ -566,6 +570,37 @@ describe("guards and the hash mode, second look", () =>
         });
         await current.navigate("/other");
         expect([later, location.pathname]).toEqual([0, "/other"]);
+    });
+});
+
+describe("a guard that answers the tab closing with a promise", () =>
+{
+    it("is warned about once, with guard_promise_on_unload, and still holds the tab", async () =>
+    {
+        history.replaceState(null, "", "/edit");
+        const current = createRouter(pages(), { window });
+        router = current;
+        await current.ready;
+        const seen: Diagnostic[] = [];
+        const off = onDiagnostic((d) => seen.push(d));
+        try
+        {
+            let asked = 0;
+            current.guard(() =>
+            {
+                asked++;
+                return true;
+            });
+            current.guard(async () => true);
+            expect(unload()).toBe(true);
+            expect(unload()).toBe(true);
+            expect(asked).toBe(2);
+        }
+        finally
+        {
+            off();
+        }
+        expect(seen.map((d) => [d.code, d.severity])).toEqual([["guard_promise_on_unload", "warning"]]);
     });
 });
 

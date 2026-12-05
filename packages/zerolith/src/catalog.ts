@@ -174,6 +174,11 @@ export const diagnosticCatalog: Readonly<Partial<Record<DiagnosticCode, Diagnost
         cause: "A route's path names a parameter the matcher cannot read as written: a *rest segment that is not the last, a second *rest, a parameter with no name, or a modifier such as ? after a name.",
         fix: "Write the path with static segments, :name parameters, and at most one *rest at the end; the message names the route and its path."
     },
+    guard_promise_on_unload:
+    {
+        cause: "A router guard answered the tab closing with a promise. The browser cannot wait for one as the page unloads, so the router holds the tab through the browser's prompt, even where the promise would have let it go.",
+        fix: "Answer true or false right away when the guard is called with no URL, as it is when the tab closes, and keep the awaited dialog for navigations: (to) => to === undefined ? !dirty.get() : !dirty.get() || ask()."
+    },
     template_not_prepared:
     {
         cause: "A template reached the runtime that the build's prepare pass never saw, in a bundle built without the scanner.",

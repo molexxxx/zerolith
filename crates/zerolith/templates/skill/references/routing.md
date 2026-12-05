@@ -260,8 +260,8 @@ function EditNote(): View
 {
     const draft = signal("");
     const saved = signal("");
-    router.guard(() => draft.get() === saved.get()
-        || confirm("Leave without saving?"));
+    router.guard((to) => draft.get() === saved.get()
+        || (to !== undefined && confirm("Leave without saving?")));
     const type = (event: Event): void =>
         draft.set((event.target as HTMLTextAreaElement).value);
     return html`
@@ -276,7 +276,7 @@ What a guard covers:
 | --- | --- |
 | A link, or `navigate()` | Held; `navigate()` resolves with the page as it was |
 | Back or forward | Held, and the browser returns to the entry it left |
-| Closing or reloading the tab | Held through the browser's own prompt, while the check, called with no URL, answers anything but true; a check that opens a dialog of its own answers without it then, since the page cannot wait for it |
+| Closing or reloading the tab | Held through the browser's own prompt, while the check, called with no URL, answers anything but true; a check that opens a dialog of its own answers without it then, since the page cannot wait for it, and one that answers with a promise is reported as `guard_promise_on_unload`, once for each guard that is asked |
 | To the page's own URL, a hash on it, or a shallow navigation | Not asked, since the page stays |
 
 A guard made while a component runs stops when the component goes, as the editor's does when the page changes, and `guard` returns a function that stops it sooner. A check that throws holds the navigation and gives its error to `onError`. The router listens for the tab closing only while a guard is kept, since that listener keeps some browsers from caching the page for back and forward.

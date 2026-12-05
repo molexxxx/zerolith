@@ -85,6 +85,7 @@ export type DiagnosticCode =
     | "package_version_mismatch"
     | "route_name_unknown"
     | "route_path_invalid"
+    | "guard_promise_on_unload"
     | "state_storage_unreadable"
     | "state_storage_unavailable"
     | "state_value_not_json"

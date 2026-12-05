@@ -6,7 +6,7 @@
  * and the router's errors in routes.ts, the embedded state in state.ts,
  * head merging in head.ts, and path helpers in paths.ts.
  */
-import { type ReadableSignal, type View, batch, computed, each, hasOwner, onDispose, signal, untracked } from "zerolith";
+import { type ReadableSignal, type View, batch, computed, diagnostic, each, hasOwner, onDispose, report, signal, untracked } from "zerolith";
 import { type Pattern, build, compile, match } from "./match.js";
 import { headOf } from "./router/head.js";
 import { decoded, normalizeBase, withoutTrailingSlash } from "./router/paths.js";
@@ -371,7 +371,7 @@ export function createRouter<const T extends RouteTable>(routes: T | (() => T), 
     };
 
     /** The checks `guard` keeps, one entry for each call, so the same function kept twice is asked twice and removed once at a time. */
-    const guards = new Set<{ check: (to: URL | undefined) => boolean | Promise<boolean> }>();
+    const guards = new Set<{ check: (to: URL | undefined) => boolean | Promise<boolean>; warned?: true }>();
     /** Counts the times the guards were asked, and each back or forward, so an answer that comes after either goes unused. */
     let asking = 0;
     /** How many questions to the guards are waiting for an answer, during which no scroll position is saved, as during a navigation. */
@@ -392,12 +392,12 @@ export function createRouter<const T extends RouteTable>(routes: T | (() => T), 
     /** Holds the tab closing or reloading, through the browser's own prompt, while a guard answers anything but true: a page cannot wait for a promise as it unloads. Chrome and Edge before 119 show the prompt for `returnValue`, later ones for `preventDefault()`. */
     const onBeforeUnload = (event: BeforeUnloadEvent): void =>
     {
-        for (const { check } of Array.from(guards))
+        for (const entry of Array.from(guards))
         {
             let answer: boolean | Promise<boolean>;
             try
             {
-                answer = check(undefined);
+                answer = entry.check(undefined);
             }
             catch (error)
             {
@@ -414,9 +414,14 @@ export function createRouter<const T extends RouteTable>(routes: T | (() => T), 
                     options.onError(error, url.get());
                 }
             }
-            if (answer instanceof Promise)
+            if (typeof answer === "object")
             {
-                answer.catch(() => undefined);
+                Promise.resolve(answer).catch(() => undefined);
+                if (entry.warned === undefined)
+                {
+                    entry.warned = true;
+                    report(diagnostic("guard_promise_on_unload", "warning"));
+                }
             }
             if (answer !== true)
             {

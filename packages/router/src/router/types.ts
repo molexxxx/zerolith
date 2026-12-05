@@ -216,7 +216,9 @@ export interface Router<T extends RouteTable>
      * as the tab closes or reloads, where any answer but true holds it
      * through the browser's own prompt, since a page cannot wait for a
      * promise then, so a check that opens a dialog of its own answers
-     * without it when `to` is undefined. Returns the function that stops asking; a guard made
+     * without it when `to` is undefined; one that answers with a promise is
+     * reported once for each guard, when it is asked, as
+     * `guard_promise_on_unload`. Returns the function that stops asking; a guard made
      * while a component or an effect runs stops when it is disposed. A check
      * that throws holds the navigation, and its error goes to `onError`.
      */

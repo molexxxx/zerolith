@@ -44,7 +44,7 @@ zerolith is a standalone frontend framework. A component is a function that runs
 | Async data | `resource({ params, loader })`, read through `get()`, `status`, `error`, `attempt`, and `reload()`; `timeout`, `retry`, `backoff`, and `retryIf` for a loader that can fail |
 | Mounting | `render(() => App(), "#app")`, a function that returns the view, so the root owns what its components start; `hydrate(() => App(), "#app")` adopts server-rendered markup |
 | A page | a route in `src/routes.ts` and a component; links are anchors with `router.href("name", params)` |
-| Unsaved changes before leaving a page | `router.guard(() => saved.get() \|\| confirm("Leave?"))` in the page's component |
+| Unsaved changes before leaving a page | `router.guard((to) => saved.get() \|\| (to !== undefined && confirm("Leave?")))` in the page's component; `to` is undefined as the tab closes |
 | A host with no fallback to `index.html` | `createRouter(routes, { hash: true })` |
 | A form that posts | `@zerolith/forms`: native forms with fetch, pending state, and field errors as RFC 9457 problems |
 | A typed backend call | `@zerolith/client`, generated from an OpenAPI document with `zerolith-client` |

@@ -100,6 +100,12 @@ Cause: An <iframe> has no title attribute, so what it embeds is not announced.
 
 Fix: Add a title that names the embedded content.
 
+## guard_promise_on_unload
+
+Cause: A router guard answered the tab closing with a promise. The browser cannot wait for one as the page unloads, so the router holds the tab through the browser's prompt, even where the promise would have let it go.
+
+Fix: Answer true or false right away when the guard is called with no URL, as it is when the tab closes, and keep the awaited dialog for navigations: (to) => to === undefined ? !dirty.get() : !dirty.get() || ask().
+
 ## html_in_svg_template
 
 Cause: An svg template holds an HTML element outside a <foreignObject>, such as a <div>, <span>, or <p>, where the browser ends the SVG content, so that element and the markup after it would leave the template.
