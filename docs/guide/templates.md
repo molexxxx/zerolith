@@ -126,6 +126,28 @@ A branch is built only when it first shows, and taken down when it hides, which 
 > [!WARNING]
 > A function is not a condition. `when(() => count.get() > 0, ...)` fails to compile in TypeScript and fails at run time with `when_condition_function`, since a function would always count as true. Derive the condition as a signal instead: `when(computed(() => count.get() > 0), ...)`.
 
+### More than two branches
+
+`match` picks one of several branches by a value's text, as a switch does. The value is a signal or a plain string or number:
+
+@include packages/zerolith/test/examples/guide.example.browser.test.ts#match
+
+| Behavior | What happens |
+| --- | --- |
+| No case names the value, or its case is `undefined` | `otherwise()` shows, the third argument, or nothing without one, and moving between such values keeps it |
+| A union of strings and no `otherwise` | TypeScript asks for a case for each member; a value typed as plain `string` or `number` is not checked, so give it `otherwise` |
+| A change that names the same case | The case stays as it is |
+| A change to another case | The case shown is disposed, its effects stopped, and the next one built anew, even from the same template |
+| A name `Object.prototype` holds, such as `"constructor"` | `otherwise()`, since only the cases' own names count; a `__proto__` key in an object literal sets the object's prototype, so it never shows |
+
+### A fresh view for each key
+
+`keyed` builds its view again, disposing the one before, whenever its key changes, as compared with `Object.is`. A form that should start empty for each record is the usual case:
+
+@include packages/zerolith/test/examples/guide.example.browser.test.ts#keyed
+
+Like `when`, both take a signal or a plain value, and a function fails, with `match_value_function` or `keyed_key_function`, since it would never change.
+
 ## SVG
 
 Markup inside an `<svg>` element of the same template is SVG already. A component or a list's row that draws inside one returns its markup from `svg` instead of `html`, so the browser creates its elements as SVG and draws them; from `html` they would be unknown HTML elements, which draw nothing:
@@ -223,6 +245,8 @@ How a tree is lowered when its own elements do not say:
 | `hydrate(view, target)` | The same, over markup the server rendered | A root that also lists its `mismatches` |
 | `each(items, key, row)` | An array or a signal of one; `key(item, index)`; and `row(item, index)`, which receives both as signals | A view of the rows, matched by key |
 | `when(condition, then, otherwise)` | A signal or a value, and one or two functions that return views | A view of the branch the condition picks |
+| `match(value, cases, otherwise)` | A signal or a string or number, an object of functions that return views, and one for a value no case names | A view of the case the value names |
+| `keyed(key, view)` | A signal or a value, and a function that returns a view | A view built again whenever the key changes |
 | `unsafeHtml(markup)` | A string of markup you trust | A view of that markup, unescaped |
 | `boundary(content, fallback)` | A function that returns the content, and one that takes the error and `retry` and returns what to show in its place | A view of the content, or of the fallback once the content throws |
 | `context(initial)` | The value to read where nothing is provided | A context, with `provide(value, fn)`, which returns what `fn` returns, and `read()` |
@@ -243,6 +267,7 @@ These fail with a coded error before anything reaches the page, each linked to i
 | Renders a function or a plain object as content, usually a component passed instead of called | `unrenderable_value` |
 | Gives `@event` something other than a function or a `handleEvent` object | `event_handler_not_function` |
 | Gives `when` a function as its condition, which would always count as true | `when_condition_function` |
+| Gives `match` a function as its value, or `keyed` one as its key, which would never change | `match_value_function`, `keyed_key_function` |
 | Gives `each` a function as its items, which it would read as no rows | `each_items_function` |
 | Gives `render` or `hydrate` a component that takes props, uncalled | `mount_component_uncalled` |
 

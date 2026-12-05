@@ -3,7 +3,7 @@
 // the checks around it run in a real browser, so the docs cannot drift.
 /// <reference types="zerolith/imports" />
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type ReadableSignal, type Signal, type View, batch, boundary, computed, context, css, each, html, render, signal, svg, when } from "zerolith";
+import { type ReadableSignal, type Signal, type View, batch, boundary, computed, context, css, each, html, keyed, match, render, signal, svg, when } from "zerolith";
 import summary from "./summary.css?scoped";
 
 let host: HTMLElement;
@@ -302,6 +302,53 @@ describe("templates guide", () =>
         user.set("Ada");                        // swaps the link for the greeting
         // #endregion conditions
         expect(host.textContent?.trim()).toBe("Hello Ada");
+    });
+
+    it("match", () =>
+    {
+        // #region match
+        const status = signal<"draft" | "sent" | "failed">("draft");
+
+        render(html`
+            <p>
+                ${match(status, {
+                    draft: () => html`Not sent yet`,
+                    sent: () => html`<strong>Sent</strong>`,
+                    failed: () => html`<a href="/retry">Try again</a>`
+                })}
+            </p>`, "#app");
+        // #endregion match
+        expect(host.textContent?.trim()).toBe("Not sent yet");
+        // #region match
+
+        status.set("failed");                  // shows the link
+        // #endregion match
+        expect(host.querySelector("a")?.textContent).toBe("Try again");
+    });
+
+    it("keyed", () =>
+    {
+        // #region keyed
+        const noteId = signal(1);
+
+        /** A note's editor, whose field starts empty for each note. */
+        function Editor(): View
+        {
+            const draft = signal("");
+            return html`<textarea .value=${draft}></textarea>`;
+        }
+
+        render(html`${keyed(noteId, () => Editor())}`, "#app");
+        // #endregion keyed
+        const first = host.querySelector("textarea") as HTMLTextAreaElement;
+        first.value = "typed for note 1";
+        // #region keyed
+
+        noteId.set(2);                         // a new editor, empty again
+        // #endregion keyed
+        const second = host.querySelector("textarea") as HTMLTextAreaElement;
+        expect(second).not.toBe(first);
+        expect(second.value).toBe("");
     });
 
     it("svg", () =>

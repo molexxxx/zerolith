@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type Diagnostic, type HydrateResult, type Renderable, type Signal, boundary, computed, context, each, effect, html, hydrate, onDiagnostic, onDispose, signal, svg, unsafeHtml, when } from "zerolith";
+import { type Diagnostic, type HydrateResult, type Renderable, type Signal, boundary, computed, context, each, effect, html, hydrate, keyed, match, onDiagnostic, onDispose, signal, svg, unsafeHtml, when } from "zerolith";
 import { prepared, scan } from "zerolith/internal";
 import { renderToString } from "zerolith/ssr";
 import { withoutComments } from "./markup.js";
@@ -554,5 +554,22 @@ describe("svg templates", () =>
         expect(circles.slice(0, 2)).toEqual(adopted);
         expect(circles[2]?.namespaceURI).toBe("http://www.w3.org/2000/svg");
         expect(circles[2]?.getAttribute("r")).toBe("3");
+    });
+});
+
+describe("match and keyed", () =>
+{
+    it("adopt the case and the view the server rendered, then switch in the browser", () =>
+    {
+        const status = signal<"draft" | "sent">("draft");
+        const id = signal(1);
+        const el = serverThenClient(() => html`<div>${match(status, { draft: () => html`<p>Draft</p>`, sent: () => html`<p>Sent</p>` })}</div><section>${keyed(id, () => html`<b>Record</b>`)}</section>`);
+        const adopted = [el.querySelector("p"), el.querySelector("b")];
+        expect(result?.mismatches).toEqual([]);
+        expect(adopted.map((node) => node?.textContent)).toEqual(["Draft", "Record"]);
+        status.set("sent");
+        id.set(2);
+        expect(el.querySelector("p")?.textContent).toBe("Sent");
+        expect(el.querySelector("b")).not.toBe(adopted[1]);
     });
 });

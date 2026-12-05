@@ -119,6 +119,16 @@ export const diagnosticCatalog: Readonly<Partial<Record<DiagnosticCode, Diagnost
         cause: "when() received a function as its condition. A function is always truthy, so the first branch would always show.",
         fix: "Pass a signal or a computed value, for example when(computed(() => items.get().length === 0), Empty)."
     },
+    match_value_function:
+    {
+        cause: "match() received a function as its value. A function never changes, so one case would show for good.",
+        fix: "Pass a signal or a computed value, for example match(computed(() => order.get().status), { draft: Draft, sent: Sent })."
+    },
+    keyed_key_function:
+    {
+        cause: "keyed() received a function as its key. A function never changes, so the view would never be built again.",
+        fix: "Pass a signal or a computed value, for example keyed(computed(() => note.get().id), () => Editor())."
+    },
     each_key_undefined:
     {
         cause: "The key function passed to each() returned undefined for an item.",

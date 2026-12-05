@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { type Diagnostic, type Renderable, type View, boundary, computed, context, css, each, effect, html, onDiagnostic, onDispose, signal, svg, unsafeHtml, when } from "zerolith";
+import { type Diagnostic, type Renderable, type View, boundary, computed, context, css, each, effect, html, keyed, match, onDiagnostic, onDispose, signal, svg, unsafeHtml, when } from "zerolith";
 import { renderStyles, renderToString } from "zerolith/ssr";
 
 /** Server markup with its part markers, which are comments, left out. */
@@ -266,5 +266,15 @@ describe("renderToString with svg templates", () =>
     {
         const markup = renderToString(html`<svg viewBox="0 0 4 4">${svg`<circle r=${2} data-note=${"a<b"}></circle>`}</svg>`);
         expect(markup.replaceAll(/<!--\/?zl:p-->/g, "")).toBe("<svg viewBox=\"0 0 4 4\"><circle r=\"2\" data-note=\"a&lt;b\"></circle></svg>");
+    });
+});
+
+describe("renderToString with match and keyed", () =>
+{
+    it("renders the case the value names, or otherwise, and keyed's view", () =>
+    {
+        expect(withoutMarkers(renderToString(html`<p>${match(signal("sent"), { draft: () => "Draft", sent: () => "Sent" })}</p>`))).toBe("<p>Sent</p>");
+        expect(withoutMarkers(renderToString(html`<p>${match("x" as string, { draft: () => "Draft" }, () => "Other")}</p>`))).toBe("<p>Other</p>");
+        expect(withoutMarkers(renderToString(html`<p>${keyed(signal(3), () => html`<b>three</b>`)}</p>`))).toBe("<p><b>three</b></p>");
     });
 });

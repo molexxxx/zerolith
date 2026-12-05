@@ -30,7 +30,7 @@ export { slotOf, watchSlot } from "./render/instance.js";
 export { PART_END, PART_START, hasServerMarkup } from "./render/markers.js";
 export type { RawView, Renderable, TemplateView, View } from "./render/view.js";
 export { VIEW, directiveWrapsBranch, html, isDirective, isRawHtml, isTemplate, resolveDirective, svg, unsafeHtml } from "./render/view.js";
-export { when } from "./render/when.js";
+export { keyed, match, when } from "./render/when.js";
 export type { Fallback } from "./render/boundary.js";
 export { boundary } from "./render/boundary.js";
 

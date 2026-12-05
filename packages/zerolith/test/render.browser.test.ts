@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type Diagnostic, type ReadableSignal, type Renderable, type Root, type View, ZerolithError, boundary, computed, context, each, effect, html, onDiagnostic, onDispose, render, signal, svg, unsafeHtml, when } from "zerolith";
+import { type Diagnostic, type ReadableSignal, type Renderable, type Root, type View, ZerolithError, boundary, computed, context, each, effect, html, keyed, match, onDiagnostic, onDispose, render, signal, svg, unsafeHtml, when } from "zerolith";
 import { type DevtoolsHook, devtoolsInternal, prepared, scan } from "zerolith/internal";
 import { withoutComments } from "./markup.js";
 
@@ -2190,5 +2190,141 @@ describe("svg", () =>
         const circle = el.querySelector("circle");
         expect(circle?.namespaceURI).toBe(SVG);
         expect(circle?.getAttribute("r")).toBe("3");
+    });
+});
+
+/** A panel of one field, the same template whatever its label. */
+function panel(label: string): View
+{
+    return html`<section><input value=${label}></section>`;
+}
+
+/** The diagnostic code of what `make` threw, or undefined when it threw nothing. */
+function refusalOf(make: () => unknown): unknown
+{
+    try
+    {
+        make();
+    }
+    catch (error)
+    {
+        return (error as ZerolithError).diagnostic.code;
+    }
+    return undefined;
+}
+
+describe("match and keyed", () =>
+{
+    afterEach(() =>
+    {
+        root?.dispose();
+        root = undefined;
+        host?.remove();
+        host = undefined;
+    });
+
+    it("match renders the case its value names, keeps it while the value names it, and disposes it when another takes its place", () =>
+    {
+        const status = signal<"draft" | "sent" | "failed">("draft");
+        const ended: string[] = [];
+        const el = mount(html`<div>${match(status, {
+            draft: () =>
+            {
+                onDispose(() => ended.push("draft"));
+                return html`<p>Draft</p>`;
+            },
+            sent: () => html`<p>Sent</p>`,
+            failed: () => html`<p>Failed</p>`
+        })}</div>`);
+        const first = el.querySelector("p");
+        expect(first?.textContent).toBe("Draft");
+        status.set("draft");
+        expect(el.querySelector("p")).toBe(first);
+        status.set("sent");
+        expect([el.querySelector("p")?.textContent, ended]).toEqual(["Sent", ["draft"]]);
+    });
+
+    it("match shows otherwise, or nothing, for a value no case names, and never a case Object.prototype holds", () =>
+    {
+        const value = signal<string>("draft");
+        const el = mount(html`<div>${match(value, { draft: () => "draft" }, () => "other")}</div><span>${match(value, { draft: () => "draft" } as Record<string, () => string>)}</span>`);
+        const [div, span] = [el.querySelector("div"), el.querySelector("span")];
+        for (const name of ["constructor", "toString", "__proto__", "hasOwnProperty", "missing"])
+        {
+            value.set(name);
+            expect([div?.textContent, span?.textContent], name).toEqual(["other", ""]);
+        }
+        value.set("draft");
+        expect([div?.textContent, span?.textContent]).toEqual(["draft", "draft"]);
+    });
+
+    it("match reads a number as its text, and takes a plain value", () =>
+    {
+        const step = signal(1);
+        const el = mount(html`<p>${match(step, { 1: () => "one", 2: () => "two" })}</p><b>${match("b" as string, { a: () => "A", b: () => "B" })}</b>`);
+        expect(el.textContent).toBe("oneB");
+        step.set(2);
+        expect(el.textContent).toBe("twoB");
+    });
+
+    it("keyed builds its view again when the key changes, and keeps it for the same key, NaN included", () =>
+    {
+        const id = signal<number>(1);
+        const built: number[] = [];
+        const ended: number[] = [];
+        const el = mount(html`<div>${keyed(id, () =>
+        {
+            const shown = id.get();
+            built.push(shown);
+            onDispose(() => ended.push(shown));
+            return html`<input value=${shown}>`;
+        })}</div>`);
+        const first = el.querySelector("input");
+        id.set(1);
+        expect(el.querySelector("input")).toBe(first);
+        id.set(2);
+        expect(el.querySelector("input")).not.toBe(first);
+        expect([built, ended]).toEqual([[1, 2], [1]]);
+        id.set(Number.NaN);
+        const third = el.querySelector("input");
+        id.set(Number.NaN);
+        expect(el.querySelector("input")).toBe(third);
+    });
+
+    it("match keeps otherwise() as the value moves between values no case names, and shows it for a case left undefined", () =>
+    {
+        const value = signal<string>("x");
+        let built = 0;
+        const cases: Record<string, (() => View) | undefined> = { a: () => html`<p>A</p>`, b: undefined };
+        const el = mount(html`<div>${match(value, cases, () =>
+        {
+            built++;
+            return html`<p>Other</p>`;
+        })}</div>`);
+        const first = el.querySelector("p");
+        value.set("y");
+        value.set("b");
+        expect([el.querySelector("p"), built]).toEqual([first, 1]);
+        value.set("a");
+        value.set("z");
+        expect([el.querySelector("p")?.textContent, built]).toEqual(["Other", 2]);
+    });
+
+    it("builds the next branch anew when it comes from the same template as the one before, in match and when", () =>
+    {
+        const tab = signal<"a" | "b">("a");
+        const open = signal(true);
+        const el = mount(html`<div>${match(tab, { a: () => panel("A"), b: () => panel("B") })}</div><p>${when(open, () => panel("on"), () => panel("off"))}</p>`);
+        const [matched, toggled] = [el.querySelector("div section"), el.querySelector("p section")];
+        tab.set("b");
+        open.set(false);
+        expect([el.querySelector("div section") === matched, el.querySelector("p section") === toggled]).toEqual([false, false]);
+        expect([(el.querySelector("div input") as HTMLInputElement).value, (el.querySelector("p input") as HTMLInputElement).value]).toEqual(["B", "off"]);
+    });
+
+    it("match and keyed refuse a function, which never changes, as when does", () =>
+    {
+        expect(refusalOf(() => match((() => "draft") as never, { draft: () => "x" }))).toBe("match_value_function");
+        expect(refusalOf(() => keyed((() => 1) as never, () => "x"))).toBe("keyed_key_function");
     });
 });

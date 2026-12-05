@@ -64,6 +64,8 @@ export type DiagnosticCode =
     | "each_items_function"
     | "event_handler_not_function"
     | "when_condition_function"
+    | "match_value_function"
+    | "keyed_key_function"
     | "boundary_caught"
     | "mount_component_uncalled"
     | "each_key_undefined"

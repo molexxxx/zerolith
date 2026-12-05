@@ -28,7 +28,7 @@ Each part of a template renders the way the browser would show it at that moment
 | `name=${value}` | The attribute, escaped; left out when the value is `null` or `undefined`, and left out with an `unsafe_url_blocked` warning when a URL attribute holds an unsafe URL |
 | `?name=${value}` | The attribute when the value is truthy |
 | `.name=${value}`, `@event=${handler}`, `ref=${signal}` | Nothing; the browser attaches them when it hydrates |
-| `each` and `when` | Their current rows or branch |
+| `each`, `when`, `match`, and `keyed` | Their current rows, branch, case, or view |
 | An `svg` template | Its markup, as an `html` template renders |
 | `unsafeHtml(markup)` | The markup as it is |
 | A node as content | Fails with `unrenderable_value`; a node exists only in a browser |

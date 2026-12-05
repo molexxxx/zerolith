@@ -130,11 +130,23 @@ Cause: A JSX expression reached the runtime, which means the lowering in @zeroli
 
 Fix: Add zerolith() to the Vite plugins and keep JSX in .jsx or .tsx files; without a build step write html templates instead.
 
+## keyed_key_function
+
+Cause: keyed() received a function as its key. A function never changes, so the view would never be built again.
+
+Fix: Pass a signal or a computed value, for example keyed(computed(() => note.get().id), () => Editor()).
+
 ## lazy_module_not_split
 
 Cause: A module meant to load as a chunk of its own, a view declared with lazy() from @zerolith/router or a locale of a message index compiled by zerolith-i18n, is also imported statically, so the bundler put it in the importing chunk.
 
 Fix: Remove the static import, or import only its types with import type. Declare the view without lazy() if it should load with the page.
+
+## match_value_function
+
+Cause: match() received a function as its value. A function never changes, so one case would show for good.
+
+Fix: Pass a signal or a computed value, for example match(computed(() => order.get().status), { draft: Draft, sent: Sent }).
 
 ## mount_component_uncalled
 
