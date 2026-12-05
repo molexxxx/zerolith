@@ -5,6 +5,7 @@
  * through the Trusted Types policy. Parts are located by their position in
  * a tree walk, so binding a clone is a single walk with no searching.
  */
+import { fail } from "./diagnostics.js";
 import { CHILD, MARK, type PartSpec, type PreparedPart, type Scanned } from "./parts.js";
 import { scan } from "./scan.js";
 
@@ -78,6 +79,9 @@ export function trusted(markup: string): string
 }
 
 const scans: WeakMap<readonly string[], Scanned> = new WeakMap();
+
+/** The strings of `svg` templates, whose markup is parsed as the content of an `<svg>` element. */
+export const svgTemplates: WeakSet<readonly string[]> = new WeakSet();
 const templates: WeakMap<readonly string[], Prepared> = new WeakMap();
 
 /**
@@ -190,7 +194,17 @@ export function prepare(strings: TemplateStringsArray): Prepared
     const entry = scanned(strings);
     const parts = entry.parts.map((spec) => ({ ...spec }));
     const template = document.createElement("template");
-    template.innerHTML = trusted(entry.markup);
+    const foreign = svgTemplates.has(strings);
+    template.innerHTML = trusted(foreign ? `<svg>${entry.markup}</svg>` : entry.markup);
+    if (foreign)
+    {
+        const wrapper = template.content.firstChild as Element;
+        if (wrapper.nextSibling !== null)
+        {
+            throw fail("html_in_svg_template");
+        }
+        template.content.replaceChildren(...wrapper.childNodes);
+    }
     const walk = walker(template.content);
     let index = 0;
     let child = 0;

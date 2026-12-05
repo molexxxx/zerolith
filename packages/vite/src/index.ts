@@ -44,7 +44,7 @@ export interface ZerolithPluginOptions
     hot?: boolean;
     /** Warns in the terminal about a `.get()` read bound in a template and about static accessibility defects. Defaults to true. */
     lint?: boolean;
-    /** In `vite build`, scans every `html` literal ahead of time and drops the scanner from the bundle. Defaults to true. */
+    /** In `vite build`, scans every `html` and `svg` literal ahead of time and drops the scanner from the bundle. Defaults to true. */
     prepare?: boolean;
 }
 
@@ -200,7 +200,7 @@ function remoteImport(file: string, seen: Set<string>): string | undefined
  * accepts its own update: named signals are saved before the module is
  * replaced, every root renders again, and the saved values flow back into
  * signals created with the same names. The zerolith packages are kept out
- * of dependency pre-bundling. In `vite build` every `html` literal is
+ * of dependency pre-bundling. In `vite build` every `html` and `svg` literal is
  * scanned ahead of time and the scanner leaves the bundle. A client build
  * fails when a view loaded with the router's `lazy()`, or a locale module
  * of a compiled message index, is also imported statically, which would

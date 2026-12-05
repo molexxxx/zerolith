@@ -448,7 +448,7 @@ export function tokenizeScript(code: string, jsx = false): Token[]
             if (character === "`")
             {
                 const tag = tokens.at(-1)?.text ?? "";
-                const kind = tag.endsWith("html") && /^\W?html$/.test(tag.slice(-5)) ? "html" : tag.endsWith("css") && /^\W?css$/.test(tag.slice(-4)) ? "css" : "text";
+                const kind = (tag.endsWith("html") && /^\W?html$/.test(tag.slice(-5))) || (tag.endsWith("svg") && /^\W?svg$/.test(tag.slice(-4))) ? "html" : tag.endsWith("css") && /^\W?css$/.test(tag.slice(-4)) ? "css" : "text";
                 template = { kind, depth, markup: { inTag: false, quote: "" }, styles: { blocks: 0 } };
                 push(tokens, "string", "`");
             }

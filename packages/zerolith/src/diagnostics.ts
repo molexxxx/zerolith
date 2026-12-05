@@ -56,6 +56,7 @@ export type DiagnosticCode =
     | "binding_not_single"
     | "script_in_template"
     | "template_unclosed_tag"
+    | "html_in_svg_template"
     | "unsafe_property_binding"
     | "unsafe_attribute_binding"
     | "unsafe_url_blocked"

@@ -5,6 +5,7 @@
  * renderer tells them apart by.
  */
 import { type ReadableSignal, isSignal, recall, remember, restore } from "../signals.js";
+import { svgTemplates } from "../template.js";
 import type { ChildPart } from "./instance.js";
 
 /** Brand carried by every value the renderer accepts as a description of UI. */
@@ -155,6 +156,13 @@ export function directiveWrapsBranch(view: View): boolean
 /** Describes markup with live bindings. Values are bound as content or inside attribute values. */
 export function html(strings: TemplateStringsArray, ...values: unknown[]): View
 {
+    return new TemplateResult(strings, values);
+}
+
+/** Describes SVG markup with live bindings, for content an `<svg>` element holds but a template of its own creates, such as a component's shapes or a list's rows; its elements are created in the SVG namespace, and values bind as in `html`. */
+export function svg(strings: TemplateStringsArray, ...values: unknown[]): View
+{
+    svgTemplates.add(strings);
     return new TemplateResult(strings, values);
 }
 

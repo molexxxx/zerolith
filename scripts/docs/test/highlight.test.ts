@@ -41,6 +41,26 @@ describe("code coloring", () =>
         ]);
     });
 
+    it("reads an svg template as markup, as it reads an html one", () =>
+    {
+        expect(tokenize("svg`<circle r=${r}></circle>`", "ts")).toEqual([
+            { kind: "plain", text: "svg" },
+            { kind: "string", text: "`" },
+            { kind: "plain", text: "<" },
+            { kind: "tag", text: "circle" },
+            { kind: "plain", text: " " },
+            { kind: "attribute", text: "r" },
+            { kind: "plain", text: "=" },
+            { kind: "binding", text: "${" },
+            { kind: "plain", text: "r" },
+            { kind: "binding", text: "}" },
+            { kind: "plain", text: "></" },
+            { kind: "tag", text: "circle" },
+            { kind: "plain", text: ">" },
+            { kind: "string", text: "`" }
+        ]);
+    });
+
     it("reads a css template as styles and leaves other templates as strings", () =>
     {
         expect(highlight("css`h2 { margin: 0; }`", "ts")).toBe("<span class=\"f\">css</span><span class=\"s\">`</span><span class=\"t\">h2</span> { <span class=\"a\">margin</span>: <span class=\"n\">0</span>; }<span class=\"s\">`</span>");

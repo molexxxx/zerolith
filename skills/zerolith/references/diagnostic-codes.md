@@ -100,6 +100,12 @@ Cause: An <iframe> has no title attribute, so what it embeds is not announced.
 
 Fix: Add a title that names the embedded content.
 
+## html_in_svg_template
+
+Cause: An svg template holds an HTML element outside a <foreignObject>, such as a <div>, <span>, or <p>, where the browser ends the SVG content, so that element and the markup after it would leave the template.
+
+Fix: Put the HTML in a <foreignObject>, render it from an html template outside the <svg> element, or draw it with an SVG element, such as <text> for a label.
+
 ## hydration_mismatch
 
 Cause: The server-rendered markup did not match the view, and the differing part was rendered again on the client.

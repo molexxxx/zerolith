@@ -1,4 +1,4 @@
-import { computed, html, signal } from "zerolith";
+import { computed, html, signal, svg } from "zerolith";
 import { html as __zl_html } from "zerolith";
 
 const count = signal(0);
@@ -40,3 +40,4 @@ const Arrow = () => html`<p></p>`;
 const Title = html`<h1></h1>`;
 export const uncalled = html`<div class=${Declared}>${Declared}${Arrow}${Imported}${Title}${Declared()}</div>`;
 export const parameter = ({ Icon }) => html`${Icon}`;
+export const shapes = svg`<circle r=${count.get()}></circle>`;

@@ -69,6 +69,11 @@ export const diagnosticCatalog: Readonly<Partial<Record<DiagnosticCode, Diagnost
         cause: "A template ends inside a tag, attribute, or comment.",
         fix: "Close the tag or comment inside the same template literal."
     },
+    html_in_svg_template:
+    {
+        cause: "An svg template holds an HTML element outside a <foreignObject>, such as a <div>, <span>, or <p>, where the browser ends the SVG content, so that element and the markup after it would leave the template.",
+        fix: "Put the HTML in a <foreignObject>, render it from an html template outside the <svg> element, or draw it with an SVG element, such as <text> for a label."
+    },
     unsafe_property_binding:
     {
         cause: "A property binding targets a property that parses its value as HTML.",

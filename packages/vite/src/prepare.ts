@@ -1,5 +1,5 @@
 /**
- * The template prepare pass: every `html` literal in a module
+ * The template prepare pass: every `html` and `svg` literal in a module
  * is scanned at build time, and the lowered module registers the markup and
  * the part table next to the literal, so the browser binds the template
  * without scanning it and the scanner leaves the bundle. Pure string work
@@ -11,7 +11,7 @@ import type { ModuleParser } from "./transform.js";
 /** The result of preparing one module. */
 export interface PrepareOutput
 {
-    /** The module text, line for line: each `html` literal becomes a call of its tag on a template registered before the first statement that is not an import, and one without values becomes a view made once there. */
+    /** The module text, line for line: each `html` and `svg` literal becomes a call of its tag on a template registered before the first statement that is not an import, and one without values becomes a view made once there. */
     code: string;
     /** The identity source map from each prepared line to the same line of the original module. */
     map: IdentityMap;
@@ -112,19 +112,26 @@ function importedName(specifier: ImportDeclaration["specifiers"][number]): strin
     return "name" in imported ? imported.name : imported.value;
 }
 
-/** True for `export * from "zerolith"`, `export * as z from "zerolith"`, and `export { html } from "zerolith"`. */
-function reExportsHtml(statement: AstNode): boolean
+/** The template tags of zerolith the prepare pass lowers. */
+const TAGS: ReadonlySet<string> = new Set(["html", "svg"]);
+
+/** The tag a statement re-exports from zerolith: `html` for `export * from "zerolith"` and `export * as z from "zerolith"`, the tag named in `export { svg } from "zerolith"`, and undefined for any other statement. */
+function reExportedTag(statement: AstNode): string | undefined
 {
     if (statement.type !== "ExportAllDeclaration" && statement.type !== "ExportNamedDeclaration")
     {
-        return false;
+        return undefined;
     }
     const declaration = statement as ExportDeclaration;
     if (declaration.source?.value !== SPECIFIER)
     {
-        return false;
+        return undefined;
     }
-    return declaration.type === "ExportAllDeclaration" || (declaration.specifiers ?? []).some(({ local }) => ("name" in local ? local.name : local.value) === "html");
+    if (declaration.type === "ExportAllDeclaration")
+    {
+        return "html";
+    }
+    return (declaration.specifiers ?? []).map(({ local }) => ("name" in local ? local.name : local.value)).find((name) => TAGS.has(name));
 }
 
 function newlines(text: string): string
@@ -141,9 +148,9 @@ function newlines(text: string): string
 }
 
 /**
- * Prepares one module. Returns null when the module imports no `html` from
- * zerolith, and throws a `PrepareError` when `html` is declared or used
- * other than as a template tag, since the bundle will carry no scanner.
+ * Prepares one module. Returns null when the module imports no `html` or
+ * `svg` from zerolith, and throws a `PrepareError` when either is declared or
+ * used other than as a template tag, since the bundle will carry no scanner.
  * Each literal's strings are emptied, since the runtime builds a prepared
  * template from its markup and the stand-in that replaces the scanner
  * reports a template whose registration it misses. With `server`, for a
@@ -157,7 +164,7 @@ export function prepareModule(code: string, id: string, parse: ModuleParser, sca
     {
         return null;
     }
-    const locals = new Set<string>();
+    const locals = new Map<string, string>();
     const namespaces = new Set<string>();
     const allowed = new Set<number>();
     let firstStatement: number | undefined;
@@ -168,9 +175,10 @@ export function prepareModule(code: string, id: string, parse: ModuleParser, sca
         {
             continue;
         }
-        if (reExportsHtml(statement))
+        const reExported = reExportedTag(statement);
+        if (reExported !== undefined)
         {
-            throw new PrepareError("html from zerolith is re-exported here, so templates tagged through this module would reach the browser unprepared; import html from zerolith in each module that uses it, or pass prepare: false to the plugin to keep the scanner", statement.start);
+            throw new PrepareError(`${reExported} from zerolith is re-exported here, so templates tagged through this module would reach the browser unprepared; import ${reExported} from zerolith in each module that uses it, or pass prepare: false to the plugin to keep the scanner`, statement.start);
         }
         if (statement.type !== "ImportDeclaration")
         {
@@ -189,9 +197,13 @@ export function prepareModule(code: string, id: string, parse: ModuleParser, sca
             {
                 namespaces.add(specifier.local.name);
             }
-            else if (importedName(specifier) === "html")
+            else
             {
-                locals.add(specifier.local.name);
+                const imported = importedName(specifier);
+                if (imported !== undefined && TAGS.has(imported))
+                {
+                    locals.set(specifier.local.name, imported);
+                }
             }
         }
     }
@@ -200,18 +212,18 @@ export function prepareModule(code: string, id: string, parse: ModuleParser, sca
         return null;
     }
     const templates: TaggedTemplate[] = [];
-    const tagOf = (node: AstNode): boolean =>
+    const tagOf = (node: AstNode): string | undefined =>
     {
         if (isIdentifier(node))
         {
-            return locals.has(node.name);
+            return locals.get(node.name);
         }
         if (node.type !== "MemberExpression")
         {
-            return false;
+            return undefined;
         }
         const member = node as MemberExpression;
-        return !member.computed && isIdentifier(member.object) && namespaces.has(member.object.name) && isIdentifier(member.property, "html");
+        return !member.computed && isIdentifier(member.object) && namespaces.has(member.object.name) && isIdentifier(member.property) && TAGS.has(member.property.name) ? member.property.name : undefined;
     };
     walk(parsed.program, (node) =>
     {
@@ -224,7 +236,7 @@ export function prepareModule(code: string, id: string, parse: ModuleParser, sca
             case "TaggedTemplateExpression":
             {
                 const tagged = node as TaggedTemplate;
-                if (tagOf(tagged.tag))
+                if (tagOf(tagged.tag) !== undefined)
                 {
                     allowed.add(tagged.tag.start);
                     templates.push(tagged);
@@ -238,9 +250,9 @@ export function prepareModule(code: string, id: string, parse: ModuleParser, sca
                 {
                     allowed.add(member.property.start);
                 }
-                if (tagOf(member) && !allowed.has(member.start))
+                if (tagOf(member) !== undefined && !allowed.has(member.start))
                 {
-                    throw new PrepareError("html from zerolith is used here other than as a template tag, which the prepare pass cannot follow; pass prepare: false to the plugin to keep the scanner", member.start);
+                    throw new PrepareError(`${(member.property as Identifier).name} from zerolith is used here other than as a template tag, which the prepare pass cannot follow; pass prepare: false to the plugin to keep the scanner`, member.start);
                 }
                 break;
             }
@@ -293,11 +305,14 @@ export function prepareModule(code: string, id: string, parse: ModuleParser, sca
                 break;
             }
             case "Identifier":
-                if (locals.has((node as Identifier).name) && !allowed.has(node.start))
+            {
+                const tag = locals.get((node as Identifier).name);
+                if (tag !== undefined && !allowed.has(node.start))
                 {
-                    throw new PrepareError("html from zerolith is declared or used here other than as a template tag, which the prepare pass cannot follow; pass prepare: false to the plugin to keep the scanner", node.start);
+                    throw new PrepareError(`${tag} from zerolith is declared or used here other than as a template tag, which the prepare pass cannot follow; pass prepare: false to the plugin to keep the scanner`, node.start);
                 }
                 break;
+            }
             default:
                 break;
         }

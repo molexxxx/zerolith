@@ -29,6 +29,7 @@ Each part of a template renders the way the browser would show it at that moment
 | `?name=${value}` | The attribute when the value is truthy |
 | `.name=${value}`, `@event=${handler}`, `ref=${signal}` | Nothing; the browser attaches them when it hydrates |
 | `each` and `when` | Their current rows or branch |
+| An `svg` template | Its markup, as an `html` template renders |
 | `unsafeHtml(markup)` | The markup as it is |
 | A node as content | Fails with `unrenderable_value`; a node exists only in a browser |
 

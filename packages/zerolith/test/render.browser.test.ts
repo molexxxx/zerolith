@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type Diagnostic, type ReadableSignal, type Renderable, type Root, type View, ZerolithError, boundary, computed, context, each, effect, html, onDiagnostic, onDispose, render, signal, unsafeHtml, when } from "zerolith";
+import { type Diagnostic, type ReadableSignal, type Renderable, type Root, type View, ZerolithError, boundary, computed, context, each, effect, html, onDiagnostic, onDispose, render, signal, svg, unsafeHtml, when } from "zerolith";
 import { type DevtoolsHook, devtoolsInternal, prepared, scan } from "zerolith/internal";
 import { withoutComments } from "./markup.js";
 
@@ -2104,5 +2104,91 @@ describe("when", () =>
         expect(el.textContent).toBe("firstone");
         view.set(html`<i>two</i>`);
         expect(el.textContent).toBe("two");
+    });
+});
+
+describe("svg", () =>
+{
+    const SVG = "http://www.w3.org/2000/svg";
+    const HTML = "http://www.w3.org/1999/xhtml";
+
+    afterEach(() =>
+    {
+        root?.dispose();
+        root = undefined;
+        host?.remove();
+        host = undefined;
+    });
+
+    it("creates an svg template's elements in the SVG namespace, as a component's view and as a list's rows", () =>
+    {
+        const height = signal(4);
+        const items = signal([1, 2]);
+        const Shape = (): View => svg`<rect width="10" height=${height}></rect>`;
+        const el = mount(html`<svg viewBox="0 0 10 10">${Shape()}${each(items, (item) => item, (item) => svg`<circle r=${item}></circle>`)}</svg>`);
+        const rect = el.querySelector("rect");
+        expect(rect).toBeInstanceOf(SVGRectElement);
+        expect(rect?.getAttribute("height")).toBe("4");
+        height.set(8);
+        expect(rect?.getAttribute("height")).toBe("8");
+        items.set([1, 2, 3]);
+        expect([...el.querySelectorAll("circle")].map((circle) => [circle.namespaceURI, circle.getAttribute("r")])).toEqual([[SVG, "1"], [SVG, "2"], [SVG, "3"]]);
+    });
+
+    it("keeps the case of SVG attribute names, and binds events, text, and branches inside", () =>
+    {
+        const shown = signal(true);
+        const label = signal("first");
+        const clicked = vi.fn();
+        const el = mount(html`<svg>${svg`<g transform="translate(1 1)"><svg viewBox=${"0 0 4 4"} preserveAspectRatio="none"><text @click=${clicked}>${label}</text>${when(shown, () => svg`<line x1="0" x2="4"></line>`)}</svg></g>`}</svg>`);
+        const inner = el.querySelector("g > svg");
+        expect(inner?.namespaceURI).toBe(SVG);
+        expect(inner?.getAttribute("viewBox")).toBe("0 0 4 4");
+        expect(inner?.getAttribute("preserveAspectRatio")).toBe("none");
+        const text = el.querySelector("text");
+        expect(text?.namespaceURI).toBe(SVG);
+        expect(text?.textContent).toBe("first");
+        label.set("second");
+        expect(text?.textContent).toBe("second");
+        text?.dispatchEvent(new Event("click"));
+        expect(clicked).toHaveBeenCalledTimes(1);
+        expect(el.querySelector("line")?.namespaceURI).toBe(SVG);
+        shown.set(false);
+        expect(el.querySelector("line")).toBeNull();
+        shown.set(true);
+        expect(el.querySelector("line")?.namespaceURI).toBe(SVG);
+    });
+
+    it("refuses an svg template whose HTML would leave the SVG content, naming html_in_svg_template", () =>
+    {
+        let failure: unknown;
+        try
+        {
+            mount(html`<svg>${svg`<text>a</text><span>${"b"}</span>`}</svg>`);
+        }
+        catch (error)
+        {
+            failure = error;
+        }
+        expect(failure).toMatchObject({ diagnostic: { code: "html_in_svg_template" } });
+    });
+
+    it("leaves HTML in a foreignObject, and html templates, in the HTML namespace", () =>
+    {
+        const el = mount(html`<svg>${svg`<foreignObject width="10" height="10"><p>${"inside"}</p></foreignObject>`}</svg>${html`<p>outside</p>`}`);
+        const [inside, outside] = [...el.querySelectorAll("p")];
+        expect(inside?.namespaceURI).toBe(HTML);
+        expect(inside?.textContent).toBe("inside");
+        expect(outside?.namespaceURI).toBe(HTML);
+    });
+
+    it("prepares an svg template a build registered, whose strings it emptied, in the SVG namespace", () =>
+    {
+        const { markup, parts } = scan(["<circle r=\"", "\"></circle>"]);
+        const tag = prepared(["", ""], markup, parts.map((part) => [part.kind, part.name, part.strings]));
+        const el = mount(html`<svg>${svg(tag, 3)}</svg>`);
+        const circle = el.querySelector("circle");
+        expect(circle?.namespaceURI).toBe(SVG);
+        expect(circle?.getAttribute("r")).toBe("3");
     });
 });

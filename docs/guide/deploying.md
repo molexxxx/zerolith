@@ -101,7 +101,7 @@ Each name carries a hash of the file's content. A file that changes gets a new n
 | Bundles the modules the page loads, TypeScript, TSX, JSX, and JavaScript alike, into minified chunks, and removes code nothing uses | The browser downloads a few small files instead of every module |
 | Resolves packages from `node_modules`, with the production build of zerolith | Any installed package works, with no import map to keep |
 | Gives each view loaded with the router's `lazy()`, and each compiled locale, a chunk of its own | A visitor downloads that code only when it is needed |
-| Prepares every `html` template | The browser binds templates without scanning them, and the scanner is not shipped |
+| Prepares every `html` and `svg` template | The browser binds templates without scanning them, and the scanner is not shipped |
 | Combines the stylesheets the page links and the modules import into one file, lowered for the oldest [supported browsers](https://github.com/molexxxx/zerolith/blob/main/docs/policy/support.md) and minified | One request carries the styles, and newer CSS syntax works in every supported browser |
 | Copies each image, font, and other file the code, the stylesheets, or the page refer to into `assets/`, under a content hash | Everything under `assets/` can be cached for a year |
 | Copies `public/` as it is | A file that needs a fixed name, such as `robots.txt`, keeps it |
@@ -189,7 +189,7 @@ Each row below is something the build does so that the source needs no bundler:
 | Copies the zerolith packages the pages import into `vendor/`, each in a folder named for its version, minified one module at a time | The site serves its own copy of every package and depends on no CDN |
 | Writes the import map into every page, nested ones such as `about/index.html` included | The browser finds every package and every module |
 | Adds a `modulepreload` link for each module a page loads when it starts | The browser fetches them in parallel instead of finding them one import at a time |
-| Prepares every `html` template, as the bundled build does | The browser binds templates without scanning them |
+| Prepares every `html` and `svg` template, as the bundled build does | The browser binds templates without scanning them |
 | Turns an import of a stylesheet, a JSON file, an image, or a file with `?scoped`, `?url`, or `?raw` into a small module beside the file | Those imports work as they do under `zerolith dev` |
 | Replaces the `import.meta.env` values, and copies `public/` and the project's other files | The output is complete, and any static host serves it |
 

@@ -37,6 +37,7 @@ zerolith is a standalone frontend framework. A component is a function that runs
 | A list that changes | `each(items, (item) => item.id, (item) => Row({ item }))`; the row receives the item as a signal |
 | A list that never changes | `entries.map((entry) => html\`...\`)` |
 | A condition | `when(condition, () => view, () => otherwise)`; the condition is a signal or a computed value, never a function |
+| Shapes a component or a list's row draws inside an `<svg>` | `` svg`<circle r=${r}></circle>` `` in place of `html`, so the browser creates them as SVG |
 | Component styles | `` const styles = css`:scope { ... }` ``, applied with `class=${styles}`; a stylesheet too long for the module goes in a file beside it, `import card from "./card.css?scoped"`, applied the same way |
 | Async data | `resource({ params, loader })`, read through `get()`, `status`, `error`, `attempt`, and `reload()`; `timeout`, `retry`, `backoff`, and `retryIf` for a loader that can fail |
 | Mounting | `render(() => App(), "#app")`, a function that returns the view, so the root owns what its components start; `hydrate(() => App(), "#app")` adopts server-rendered markup |

@@ -3,7 +3,7 @@
 // the checks around it run in a real browser, so the docs cannot drift.
 /// <reference types="zerolith/imports" />
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type ReadableSignal, type Signal, batch, boundary, computed, context, css, each, html, render, signal, when } from "zerolith";
+import { type ReadableSignal, type Signal, type View, batch, boundary, computed, context, css, each, html, render, signal, svg, when } from "zerolith";
 import summary from "./summary.css?scoped";
 
 let host: HTMLElement;
@@ -302,6 +302,35 @@ describe("templates guide", () =>
         user.set("Ada");                        // swaps the link for the greeting
         // #endregion conditions
         expect(host.textContent?.trim()).toBe("Hello Ada");
+    });
+
+    it("svg", () =>
+    {
+        // #region svg
+        /** One bar of the chart, as tall as its value, in the place of its row. */
+        function Bar(value: ReadableSignal<number>, at: ReadableSignal<number>): View
+        {
+            return svg`
+                <rect x=${computed(() => at.get() * 10)} width="8"
+                    y=${computed(() => 40 - value.get())} height=${value}></rect>`;
+        }
+
+        const readings = signal([12, 30, 22]);
+
+        render(html`
+            <svg viewBox="0 0 30 40" role="img" aria-label="Readings">
+                ${each(readings, (_value, index) => index, Bar)}
+            </svg>`, "#app");
+        // #endregion svg
+        const bars = [...host.querySelectorAll("rect")];
+        expect(bars.map((bar) => [bar.namespaceURI, bar.getAttribute("height")])).toEqual([["http://www.w3.org/2000/svg", "12"], ["http://www.w3.org/2000/svg", "30"], ["http://www.w3.org/2000/svg", "22"]]);
+        // #region svg
+
+        readings.set([12, 36, 22]);             // the second bar grows in place
+        // #endregion svg
+        expect(host.querySelectorAll("rect")[1]).toBe(bars[1]);
+        expect(bars[1]?.getAttribute("height")).toBe("36");
+        expect(bars[1]?.getAttribute("y")).toBe("4");
     });
 
     it("styles", () =>

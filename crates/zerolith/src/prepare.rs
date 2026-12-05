@@ -1,11 +1,11 @@
 //! The template prepare pass for `zerolith build`, mirroring
-//! `prepare.ts` in the Vite plugin: every `html` literal is scanned ahead
-//! of time, and the lowered module registers the markup and the part table
+//! `prepare.ts` in the Vite plugin: every `html` and `svg` literal is
+//! scanned ahead of time, and the lowered module registers the markup and the part table
 //! next to the literal through the core's `prepared`, so the browser binds
 //! the template without scanning it. The parity test holds the output to
 //! the plugin's, byte for byte.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
@@ -39,6 +39,14 @@ pub const VIEW_BINDING: &str = "__zl_v";
 
 const SPECIFIER: &str = "zerolith";
 
+/// The template tags of zerolith the prepare pass lowers.
+const TAGS: [&str; 2] = ["html", "svg"];
+
+/// The tag `name` is, when it is one the prepare pass lowers.
+fn tag_named(name: &str) -> Option<&'static str> {
+    TAGS.iter().copied().find(|tag| *tag == name)
+}
+
 /// Appended to the refusals a project can opt out of.
 const NO_PREPARE_HINT: &str = "; build with --no-prepare to keep the scanner";
 
@@ -51,7 +59,7 @@ struct Template {
 
 struct Finder<'s> {
     source: &'s str,
-    locals: HashSet<String>,
+    locals: HashMap<String, &'static str>,
     namespaces: HashSet<String>,
     allowed: BTreeSet<u32>,
     templates: Vec<Template>,
@@ -72,20 +80,35 @@ impl Finder<'_> {
         }
     }
 
-    fn is_tag(&self, expression: &Expression<'_>) -> bool {
+    fn tag_of(&self, expression: &Expression<'_>) -> Option<&'static str> {
         match expression {
-            Expression::Identifier(identifier) => self.locals.contains(identifier.name.as_str()),
-            Expression::StaticMemberExpression(member) => self.is_namespace_html(member),
-            _ => false,
+            Expression::Identifier(identifier) => {
+                self.locals.get(identifier.name.as_str()).copied()
+            }
+            Expression::StaticMemberExpression(member) => self.namespace_tag(member),
+            _ => None,
         }
     }
 
-    fn is_namespace_html(&self, member: &StaticMemberExpression<'_>) -> bool {
+    /// The tag a member of a namespace import of zerolith names, as `z.html` or `z.svg` does.
+    fn namespace_tag(&self, member: &StaticMemberExpression<'_>) -> Option<&'static str> {
         match &member.object {
-            Expression::Identifier(object) => {
-                self.namespaces.contains(object.name.as_str()) && member.property.name == "html"
+            Expression::Identifier(object) if self.namespaces.contains(object.name.as_str()) => {
+                tag_named(member.property.name.as_str())
             }
-            _ => false,
+            _ => None,
+        }
+    }
+
+    /// Refuses a use of the tag `local` names, when it names one, other than as a template tag.
+    fn refuse_local(&mut self, local: &str, offset: u32, what: &str) {
+        if self.error.is_none()
+            && !self.allowed.contains(&offset)
+            && let Some(&tag) = self.locals.get(local)
+        {
+            let message =
+                format!("{tag} from zerolith is {what}, which the prepare pass cannot follow");
+            self.refuse(&message, offset);
         }
     }
 }
@@ -119,7 +142,7 @@ impl<'a> Visit<'a> for Finder<'_> {
         if self.error.is_some() {
             return;
         }
-        if self.is_tag(&it.tag) {
+        if self.tag_of(&it.tag).is_some() {
             self.allowed.insert(it.tag.span().start);
             let strings: Result<Vec<String>, &'static str> = it
                 .quasi
@@ -149,53 +172,48 @@ impl<'a> Visit<'a> for Finder<'_> {
         if self.error.is_some() {
             return;
         }
-        if self.is_namespace_html(it) && !self.allowed.contains(&it.span.start) {
-            self.refuse(
-                "html from zerolith is used here other than as a template tag, which the prepare pass cannot follow",
-                it.span.start,
+        if let Some(tag) = self.namespace_tag(it)
+            && !self.allowed.contains(&it.span.start)
+        {
+            let message = format!(
+                "{tag} from zerolith is used here other than as a template tag, which the prepare pass cannot follow"
             );
+            self.refuse(&message, it.span.start);
             return;
         }
         walk::walk_static_member_expression(self, it);
     }
 
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
-        if self.error.is_none()
-            && self.locals.contains(it.name.as_str())
-            && !self.allowed.contains(&it.span.start)
-        {
-            self.refuse(
-                "html from zerolith is used here other than as a template tag, which the prepare pass cannot follow",
-                it.span.start,
-            );
-        }
+        self.refuse_local(
+            it.name.as_str(),
+            it.span.start,
+            "used here other than as a template tag",
+        );
     }
 
     fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
-        if self.error.is_none()
-            && self.locals.contains(it.name.as_str())
-            && !self.allowed.contains(&it.span.start)
-        {
-            self.refuse(
-                "html from zerolith is declared here as something else, which the prepare pass cannot follow",
-                it.span.start,
-            );
-        }
+        self.refuse_local(
+            it.name.as_str(),
+            it.span.start,
+            "declared here as something else",
+        );
     }
 }
 
-/// True for `export * from "zerolith"`, `export * as z from "zerolith"`, and `export { html } from "zerolith"`.
-fn reexports_html(statement: &Statement<'_>) -> bool {
+/// The tag a statement re-exports from zerolith: `html` for `export * from "zerolith"` and `export * as z from "zerolith"`, the tag named in `export { svg } from "zerolith"`, and none for any other statement.
+fn reexported_tag(statement: &Statement<'_>) -> Option<&'static str> {
     match statement {
-        Statement::ExportAllDeclaration(declaration) => declaration.source.value == SPECIFIER,
-        Statement::ExportFromDeclaration(declaration) => {
-            declaration.source.value == SPECIFIER
-                && declaration
-                    .specifiers
-                    .iter()
-                    .any(|specifier| specifier.local.name() == "html")
+        Statement::ExportAllDeclaration(declaration) if declaration.source.value == SPECIFIER => {
+            Some("html")
         }
-        _ => false,
+        Statement::ExportFromDeclaration(declaration) if declaration.source.value == SPECIFIER => {
+            declaration
+                .specifiers
+                .iter()
+                .find_map(|specifier| tag_named(&specifier.local.name()))
+        }
+        _ => None,
     }
 }
 
@@ -205,10 +223,10 @@ fn collect_imports(
 ) -> Result<Option<u32>, TransformError> {
     let mut first_statement = None;
     for statement in &program.body {
-        if reexports_html(statement) {
+        if let Some(tag) = reexported_tag(statement) {
             let (line, column) = position(finder.source, statement.span().start);
             return Err(fail(format!(
-                "html from zerolith is re-exported here, so templates tagged through this module would reach the browser unprepared; import html from zerolith in each module that uses it ({line}:{column}){NO_PREPARE_HINT}"
+                "{tag} from zerolith is re-exported here, so templates tagged through this module would reach the browser unprepared; import {tag} from zerolith in each module that uses it ({line}:{column}){NO_PREPARE_HINT}"
             )));
         }
         let Statement::ImportDeclaration(declaration) = statement else {
@@ -225,8 +243,8 @@ fn collect_imports(
             match specifier {
                 ImportDeclarationSpecifier::ImportSpecifier(import) => {
                     finder.allowed.insert(import.local.span.start);
-                    if import.imported.name() == "html" {
-                        finder.locals.insert(import.local.name.to_string());
+                    if let Some(tag) = tag_named(&import.imported.name()) {
+                        finder.locals.insert(import.local.name.to_string(), tag);
                     }
                 }
                 ImportDeclarationSpecifier::ImportNamespaceSpecifier(import) => {
@@ -242,12 +260,12 @@ fn collect_imports(
     Ok(first_statement)
 }
 
-/// Prepares every `html` literal of a JavaScript module; a module that imports no `html` from zerolith comes back unchanged.
+/// Prepares every `html` and `svg` literal of a JavaScript module; a module that imports neither from zerolith comes back unchanged.
 pub fn prepare(source: &str) -> Result<String, TransformError> {
     prepare_source(source, SourceType::mjs())
 }
 
-/// Prepares every `html` literal of a module of any source type, TypeScript and JSX included; types are skipped, as the Vite plugin skips them.
+/// Prepares every `html` and `svg` literal of a module of any source type, TypeScript and JSX included; types are skipped, as the Vite plugin skips them.
 pub fn prepare_source(source: &str, source_type: SourceType) -> Result<String, TransformError> {
     if !source.contains(SPECIFIER) {
         return Ok(source.to_string());
@@ -259,7 +277,7 @@ pub fn prepare_source(source: &str, source_type: SourceType) -> Result<String, T
     }
     let mut finder = Finder {
         source,
-        locals: HashSet::new(),
+        locals: HashMap::new(),
         namespaces: HashSet::new(),
         allowed: BTreeSet::new(),
         templates: Vec::new(),
@@ -479,6 +497,51 @@ mod tests {
             bad.message
         );
         assert!(bad.message.contains("(2:25)"), "{}", bad.message);
+    }
+
+    #[test]
+    fn prepares_svg_templates_and_names_svg_in_its_refusals() {
+        let named = prepare(
+            "import { svg } from \"zerolith\";\nexport const dot = (r) => svg`<circle r=${r}></circle>`;\n",
+        )
+        .unwrap();
+        assert!(named.contains("const __zl_t0 = /*#__PURE__*/__zl_prepared([\"\",\"\"], \"<circle zl$0></circle>\", [[1,\"r\",[\"\",\"\"]]]);"));
+        assert!(named.contains("export const dot = (r) => svg(__zl_t0, r);"));
+        assert!(
+            prepare("import { svg as s } from \"zerolith\";\nexport const v = s`<g></g>`;\n")
+                .unwrap()
+                .contains("const __zl_v0 = /*#__PURE__*/s(__zl_t0);")
+        );
+        assert!(
+            prepare("import * as z from \"zerolith\";\nexport const v = z.svg`<g></g>`;\n")
+                .unwrap()
+                .contains("const __zl_v0 = /*#__PURE__*/z.svg(__zl_t0);")
+        );
+        let value = prepare("import { svg } from \"zerolith\";\nconst tag = svg;\n").unwrap_err();
+        assert!(
+            value.message.contains("svg from zerolith is used here other than as a template tag, which the prepare pass cannot follow (2:13)"),
+            "{}",
+            value.message
+        );
+        let member = prepare("import * as z from \"zerolith\";\nconst tag = z.svg;\n").unwrap_err();
+        assert!(
+            member.message.contains("svg from zerolith is used here"),
+            "{}",
+            member.message
+        );
+        for source in [
+            "export { svg } from \"zerolith\";\n",
+            "export { render, svg as tag } from \"zerolith\";\n",
+        ] {
+            let error = prepare(source).unwrap_err();
+            assert!(
+                error
+                    .message
+                    .contains("svg from zerolith is re-exported here"),
+                "{}",
+                error.message
+            );
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { html as h, render } from "zerolith";
+import { html as h, render, svg } from "zerolith";
 import * as z from "zerolith";
 import { other } from "./other.js";
 
@@ -13,5 +13,9 @@ export const List = (items) => z.html`
         <li class="empty ${items.length === 0 ? "shown" : ""}">${"nothing"} ${h`<em>yet</em>`}</li>
     </ul>
 `;
+
+export const Dot = (r) => svg`<circle r=${r}></circle>`;
+
+export const Chart = (points) => z.svg`<g>${points.map((point) => Dot(point))}</g>`;
 
 render(List([]), "#app");

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { type Diagnostic, type Renderable, type View, boundary, computed, context, css, each, effect, html, onDiagnostic, onDispose, signal, unsafeHtml, when } from "zerolith";
+import { type Diagnostic, type Renderable, type View, boundary, computed, context, css, each, effect, html, onDiagnostic, onDispose, signal, svg, unsafeHtml, when } from "zerolith";
 import { renderStyles, renderToString } from "zerolith/ssr";
 
 /** Server markup with its part markers, which are comments, left out. */
@@ -257,5 +257,14 @@ describe("renderToString on long runs of whitespace", () =>
         const markup = renderToString(html(strings, "t"));
         expect(performance.now() - start).toBeLessThan(1000);
         expect(markup.replace(/<!--\/?zl:p-->/g, "")).toBe(`<p title="t">${spaces}x</p>`);
+    });
+});
+
+describe("renderToString with svg templates", () =>
+{
+    it("renders an svg template's markup as an html template's, escaped the same way", () =>
+    {
+        const markup = renderToString(html`<svg viewBox="0 0 4 4">${svg`<circle r=${2} data-note=${"a<b"}></circle>`}</svg>`);
+        expect(markup.replaceAll(/<!--\/?zl:p-->/g, "")).toBe("<svg viewBox=\"0 0 4 4\"><circle r=\"2\" data-note=\"a&lt;b\"></circle></svg>");
     });
 });

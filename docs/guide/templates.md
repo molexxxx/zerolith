@@ -126,6 +126,21 @@ A branch is built only when it first shows, and taken down when it hides, which 
 > [!WARNING]
 > A function is not a condition. `when(() => count.get() > 0, ...)` fails to compile in TypeScript and fails at run time with `when_condition_function`, since a function would always count as true. Derive the condition as a signal instead: `when(computed(() => count.get() > 0), ...)`.
 
+## SVG
+
+Markup inside an `<svg>` element of the same template is SVG already. A component or a list's row that draws inside one returns its markup from `svg` instead of `html`, so the browser creates its elements as SVG and draws them; from `html` they would be unknown HTML elements, which draw nothing:
+
+@include packages/zerolith/test/examples/guide.example.browser.test.ts#svg
+
+An `svg` template works as an `html` one does:
+
+- Bindings, events, `each`, and `when` behave the same.
+- Attribute names keep their case, as `viewBox` and `preserveAspectRatio` need.
+- A `<title>` holds static text, as a page's `<title>` does; a binding in it fails with `binding_in_raw_text`. Give a shape a name that changes through `aria-label`.
+- Close each shape with an end tag, as `<circle r=${r}></circle>`: a `/` right after an unquoted binding, as in `r=${r}/>`, becomes part of the value.
+- Markup inside a `<foreignObject>` is HTML again. HTML outside one, such as a `<span>`, fails with `html_in_svg_template`, since the browser would end the SVG content there.
+- The server renders it as it renders an `html` template, and `hydrate` adopts what the server rendered.
+
 ## When part of a view fails
 
 `boundary` keeps one part of a page from taking the rest down with it. It shows its content, and once the content throws, its fallback in the content's place, given the error and a `retry` that renders the content again.
@@ -188,6 +203,7 @@ Lists and conditions are `each` and `when`, called as functions, exactly as in a
 | Function | Takes | Returns |
 | --- | --- | --- |
 | `` html`...` `` | A template literal with `${}` bindings | A view |
+| `` svg`...` `` | A template literal of what an `<svg>` element holds, with `${}` bindings | A view whose elements are SVG |
 | `render(view, target)` | A view, or a function that returns one, called inside the root; and an element, a fragment, or a selector for one | A root, with `container` and `dispose()` |
 | `hydrate(view, target)` | The same, over markup the server rendered | A root that also lists its `mismatches` |
 | `each(items, key, row)` | An array or a signal of one; `key(item, index)`; and `row(item, index)`, which receives both as signals | A view of the rows, matched by key |

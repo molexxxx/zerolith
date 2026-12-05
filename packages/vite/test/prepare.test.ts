@@ -113,6 +113,26 @@ describe("prepareModule", () =>
         expect(prepare("import { html } from \"zerolith\";\nlet x: typeof html;\nexport const v = html`<p></p>`;\n", "/src/app.ts")).toContain("html(__zl_t0)");
     });
 
+    it("prepares svg templates as it prepares html ones, through an alias and a namespace import", () =>
+    {
+        const named = prepare("import { svg } from \"zerolith\";\nexport const dot = (r) => svg`<circle r=${r}></circle>`;\n");
+        expect(named).toContain("const __zl_t0 = /*#__PURE__*/__zl_prepared([\"\",\"\"], \"<circle zl$0></circle>\", [[1,\"r\",[\"\",\"\"]]]);");
+        expect(named).toContain("export const dot = (r) => svg(__zl_t0, r);");
+        expect(prepare("import { svg as s } from \"zerolith\";\nexport const v = s`<g></g>`;\n")).toContain("const __zl_v0 = /*#__PURE__*/s(__zl_t0);");
+        expect(prepare("import * as z from \"zerolith\";\nexport const v = z.svg`<g></g>`;\n")).toContain("const __zl_v0 = /*#__PURE__*/z.svg(__zl_t0);");
+    });
+
+    it("refuses svg declared, used, or re-exported other than as a tag, naming svg", () =>
+    {
+        const value = "import { svg } from \"zerolith\";\nconst tag = svg;\n";
+        expect(() => prepare(value)).toThrow(/^zerolith: svg from zerolith is declared or used here/);
+        expect(offsetOf(value)).toBe(value.indexOf("svg;"));
+        const member = "import * as z from \"zerolith\";\nconst tag = z.svg;\n";
+        expect(() => prepare(member)).toThrow(/^zerolith: svg from zerolith is used here/);
+        expect(() => prepare("export { svg } from \"zerolith\";\n")).toThrow(/^zerolith: svg from zerolith is re-exported here,/);
+        expect(() => prepare("export { render, svg as tag } from \"zerolith\";\n")).toThrow(/^zerolith: svg from zerolith is re-exported here,/);
+    });
+
     it("refuses re-exports of html, which would leave the templates tagged through them unprepared", () =>
     {
         for (const code of ["export * from \"zerolith\";\n", "export * as z from \"zerolith\";\n", "export { html } from \"zerolith\";\n", "export { html as tag, render } from \"zerolith\";\n"])

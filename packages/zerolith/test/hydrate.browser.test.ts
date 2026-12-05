@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type Diagnostic, type HydrateResult, type Renderable, type Signal, boundary, computed, context, each, effect, html, hydrate, onDiagnostic, onDispose, signal, unsafeHtml, when } from "zerolith";
+import { type Diagnostic, type HydrateResult, type Renderable, type Signal, boundary, computed, context, each, effect, html, hydrate, onDiagnostic, onDispose, signal, svg, unsafeHtml, when } from "zerolith";
 import { prepared, scan } from "zerolith/internal";
 import { renderToString } from "zerolith/ssr";
 import { withoutComments } from "./markup.js";
@@ -537,5 +537,22 @@ describe("hydrate", () =>
         count.set(1);
         expect(runs).toHaveBeenCalledTimes(calls);
         expect(el.querySelector("p")).toBeNull();
+    });
+});
+
+describe("svg templates", () =>
+{
+    it("adopt the SVG elements the server rendered, and create new rows in the SVG namespace", () =>
+    {
+        const items = signal([1, 2]);
+        const el = serverThenClient(() => html`<svg>${each(items, (item) => item, (item) => svg`<circle r=${item}></circle>`)}</svg>`);
+        const adopted = [...el.querySelectorAll("circle")];
+        expect(result?.mismatches).toEqual([]);
+        expect(adopted.map((circle) => circle.namespaceURI)).toEqual(["http://www.w3.org/2000/svg", "http://www.w3.org/2000/svg"]);
+        items.set([1, 2, 3]);
+        const circles = [...el.querySelectorAll("circle")];
+        expect(circles.slice(0, 2)).toEqual(adopted);
+        expect(circles[2]?.namespaceURI).toBe("http://www.w3.org/2000/svg");
+        expect(circles[2]?.getAttribute("r")).toBe("3");
     });
 });

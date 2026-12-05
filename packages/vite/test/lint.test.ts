@@ -35,6 +35,24 @@ describe("lintModule", () =>
         expect(codes("const v = __zl_html`<p>${count.get()}</p>`;")).toEqual(["template_frozen_read"]);
     });
 
+    it("reads an svg template in a module without html when svg comes from zerolith, and not another library's svg", () =>
+    {
+        expect(codes("import { signal, svg } from \"zerolith\";\nconst r = signal(1);\nexport const dot = svg`<circle r=${r.get()}></circle>`;\n")).toEqual(["template_frozen_read"]);
+        expect(codes("import { html, svg } from \"zerolith\";\nimport { signal } from \"zerolith\";\nconst r = signal(1);\nexport const v = html`<svg>${svg`<circle r=${r.get()}></circle>`}</svg>`;\n")).toEqual(["template_frozen_read"]);
+        expect(codes("import { svg } from \"lit\";\nexport const dot = (r) => svg`<circle r=${r.get()}></circle>`;\n")).toEqual([]);
+    });
+
+    it("reports a .get() in a nested html or svg template once, as the command line does", () =>
+    {
+        const code = [
+            "import { html, signal, svg } from \"zerolith\";",
+            "const x = signal(1);",
+            "export const v = (ok) => html`<ul>${ok ? html`<li>${x.get()}</li>` : \"\"}<svg>${svg`<circle r=${x.get()}></circle>`}</svg></ul>`;",
+            ""
+        ].join("\n");
+        expect(lintModule(code, "/src/app.js", parse).map((finding) => [finding.code, finding.offset])).toEqual([["template_frozen_read", code.indexOf("x.get()")], ["template_frozen_read", code.lastIndexOf("x.get()")]]);
+    });
+
     it("reports a .get() in a nested template once, on its own template", () =>
     {
         expect(codes("const v = html`<ul>${html`<li>${count.get()}</li>`}</ul>`;")).toEqual(["template_frozen_read"]);

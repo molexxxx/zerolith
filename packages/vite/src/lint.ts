@@ -35,7 +35,7 @@ interface CallExpression extends AstNode
     arguments: AstNode[];
 }
 
-const TAGS = new Set(["html", "__zl_html"]);
+const TAGS: ReadonlySet<string> = new Set(["html", "__zl_html"]);
 const FUNCTIONS = new Set(["ArrowFunctionExpression", "FunctionExpression"]);
 const HOLE = "\u0000";
 
@@ -75,8 +75,22 @@ function inContent(before: string): boolean
     return open === -1 || before.slice(open).includes(">");
 }
 
-/** A `.get()` call with no arguments outside any function in the expression, which a template binds once and never again. */
-function frozenRead(expression: AstNode): AstNode | undefined
+/** The tags a module's templates are read under: `html`, the binding the JSX lowering imports it under, and `svg` where the module imports it under that name from zerolith, since other libraries name a tag `svg` too. */
+function tagsOf(body: AstNode[]): ReadonlySet<string>
+{
+    for (const statement of body)
+    {
+        const declaration = statement as AstNode & { source?: { value?: unknown }; specifiers?: (AstNode & { imported?: { name?: string; value?: string }; local?: { name?: string } })[] };
+        if (statement.type === "ImportDeclaration" && declaration.source?.value === "zerolith" && (declaration.specifiers ?? []).some((specifier) => specifier.type === "ImportSpecifier" && specifier.local?.name === "svg" && (specifier.imported?.name ?? specifier.imported?.value) === "svg"))
+        {
+            return new Set([...TAGS, "svg"]);
+        }
+    }
+    return TAGS;
+}
+
+/** A `.get()` call with no arguments outside any function in the expression, which a template binds once and never again; a template nested in it, tagged with one of `tags`, is checked on its own. */
+function frozenRead(expression: AstNode, tags: ReadonlySet<string>): AstNode | undefined
 {
     let found: AstNode | undefined;
     walk(expression, (node) =>
@@ -85,7 +99,7 @@ function frozenRead(expression: AstNode): AstNode | undefined
         {
             return false;
         }
-        if (node.type === "TaggedTemplateExpression" && TAGS.has((node as AstNode & { tag: AstNode & { name?: string } }).tag.name ?? ""))
+        if (node.type === "TaggedTemplateExpression" && tags.has((node as AstNode & { tag: AstNode & { name?: string } }).tag.name ?? ""))
         {
             return false;
         }
@@ -162,13 +176,14 @@ function markup(code: string, template: TaggedTemplate, findings: Finding[]): vo
 }
 
 /**
- * Checks every `html` template in a module. Returns the findings in source
+ * Checks every `html` template in a module, and every `svg` template where
+ * the module imports `svg` from zerolith. Returns the findings in source
  * order; a module without templates, or one that does not parse, yields
  * none, since the parser's own errors come first.
  */
 export function lintModule(code: string, id: string, parse: ModuleParser): Finding[]
 {
-    if (!code.includes("html`") && !code.includes("__zl_html`"))
+    if (!code.includes("html`") && !code.includes("svg`"))
     {
         return [];
     }
@@ -179,6 +194,7 @@ export function lintModule(code: string, id: string, parse: ModuleParser): Findi
     }
     const findings: Finding[] = [];
     const named = callables(program.body as AstNode[]);
+    const tags = tagsOf(program.body as AstNode[]);
     walk(program.body, (node) =>
     {
         if (node.type !== "TaggedTemplateExpression")
@@ -186,7 +202,7 @@ export function lintModule(code: string, id: string, parse: ModuleParser): Findi
             return true;
         }
         const template = node as TaggedTemplate;
-        if (template.tag.type !== "Identifier" || !TAGS.has(template.tag.name ?? ""))
+        if (template.tag.type !== "Identifier" || !tags.has(template.tag.name ?? ""))
         {
             return true;
         }
@@ -199,7 +215,7 @@ export function lintModule(code: string, id: string, parse: ModuleParser): Findi
             {
                 findings.push({ code: "template_component_uncalled", message: "A component is bound as content without being called, which fails when the page renders; call it, as ${AddItem()}.", offset: expression.start });
             }
-            const read = frozenRead(expression);
+            const read = frozenRead(expression, tags);
             if (read !== undefined)
             {
                 findings.push({ code: "template_frozen_read", message: "A .get() read is bound in a template, so the value is read once when the template is created and never updates. Bind the signal itself, or computed(() => ...) for a derived value.", offset: read.start });

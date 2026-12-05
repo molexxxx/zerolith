@@ -82,5 +82,11 @@
         "line": 41,
         "column": 74,
         "message": "A component is bound as content without being called, which fails when the page renders; call it, as ${AddItem()}."
+    },
+    {
+        "code": "template_frozen_read",
+        "line": 43,
+        "column": 39,
+        "message": "A .get() read is bound in a template, so the value is read once when the template is created and never updates. Bind the signal itself, or computed(() => ...) for a derived value."
     }
 ]

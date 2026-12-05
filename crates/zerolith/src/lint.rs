@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 use oxc_ast::ast::{
     ArrowFunctionExpression, CallExpression, Expression, Function, ImportDeclarationSpecifier,
-    TaggedTemplateExpression, VariableDeclarator,
+    Program, Statement, TaggedTemplateExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -18,7 +18,7 @@ use oxc_span::SourceType;
 
 use crate::transform::parse_errors;
 
-/// The tags the lint reads: `html`, and the binding the JSX lowering imports it under.
+/// The tags the lint reads in every module: `html`, and the binding the JSX lowering imports it under; `svg` is read where the module imports it from zerolith.
 const TAGS: [&str; 2] = ["html", "__zl_html"];
 
 /// What stands in for an expression when the markup of a template is read as one string.
@@ -55,9 +55,10 @@ fn is_js_space(c: char) -> bool {
     )
 }
 
-/// Finds the first `.get()` call with no arguments in an expression, outside any function in it.
+/// Finds the first `.get()` call with no arguments in an expression, outside any function in it and any template the lint checks on its own.
 struct FrozenRead {
     found: Option<u32>,
+    svg: bool,
 }
 
 impl<'a> Visit<'a> for FrozenRead {
@@ -78,6 +79,15 @@ impl<'a> Visit<'a> for FrozenRead {
     fn visit_arrow_function_expression(&mut self, _it: &ArrowFunctionExpression<'a>) {}
 
     fn visit_function(&mut self, _it: &Function<'a>, _flags: ScopeFlags) {}
+
+    fn visit_tagged_template_expression(&mut self, it: &TaggedTemplateExpression<'a>) {
+        if let Expression::Identifier(tag) = &it.tag
+            && (TAGS.contains(&tag.name.as_str()) || (self.svg && tag.name == "svg"))
+        {
+            return;
+        }
+        walk::walk_tagged_template_expression(self, it);
+    }
 }
 
 /// The attributes of a start tag: the tag with `<` and its name removed.
@@ -250,9 +260,10 @@ fn in_content(before: &str) -> bool {
         .is_none_or(|open| before[open..].contains('>'))
 }
 
-/// Collects the findings of every `html` template in a module.
+/// Collects the findings of every `html` template in a module, and of every `svg` template where the module imports `svg` from zerolith.
 struct Templates<'s> {
     source: &'s str,
+    svg: bool,
     callables: HashSet<String>,
     findings: Vec<LintFinding>,
 }
@@ -260,11 +271,14 @@ struct Templates<'s> {
 impl<'a> Visit<'a> for Templates<'_> {
     fn visit_tagged_template_expression(&mut self, it: &TaggedTemplateExpression<'a>) {
         if let Expression::Identifier(tag) = &it.tag
-            && TAGS.contains(&tag.name.as_str())
+            && (TAGS.contains(&tag.name.as_str()) || (self.svg && tag.name == "svg"))
         {
             let mut before = String::new();
             for (index, expression) in it.quasi.expressions.iter().enumerate() {
-                let mut read = FrozenRead { found: None };
+                let mut read = FrozenRead {
+                    found: None,
+                    svg: self.svg,
+                };
                 read.visit_expression(expression);
                 if let Some(offset) = read.found {
                     self.findings.push(LintFinding {
@@ -293,9 +307,23 @@ impl<'a> Visit<'a> for Templates<'_> {
     }
 }
 
-/// Checks every `html` template of a module. Returns the findings in source order; a module without templates, or one that does not parse, yields none.
+/// True when a module imports `svg` under that name from zerolith, whose `svg` templates the lint reads; other libraries name a tag `svg` too.
+fn imports_svg(program: &Program<'_>) -> bool {
+    program.body.iter().any(|statement| {
+        let Statement::ImportDeclaration(declaration) = statement else {
+            return false;
+        };
+        declaration.source.value == "zerolith"
+            && declaration.specifiers.iter().flatten().any(|specifier| {
+                matches!(specifier, ImportDeclarationSpecifier::ImportSpecifier(import)
+                    if import.local.name == "svg" && import.imported.name() == "svg")
+            })
+    })
+}
+
+/// Checks every `html` template of a module, and every `svg` template where the module imports `svg` from zerolith. Returns the findings in source order; a module without templates, or one that does not parse, yields none.
 pub fn lint(source: &str, source_type: SourceType) -> Vec<LintFinding> {
-    if !source.contains("html`") && !source.contains("__zl_html`") {
+    if !source.contains("html`") && !source.contains("svg`") {
         return Vec::new();
     }
     let allocator = Allocator::default();
@@ -307,6 +335,7 @@ pub fn lint(source: &str, source_type: SourceType) -> Vec<LintFinding> {
     callables.visit_program(&parsed.program);
     let mut templates = Templates {
         source,
+        svg: imports_svg(&parsed.program),
         callables: callables.names,
         findings: Vec::new(),
     };
@@ -350,6 +379,43 @@ mod tests {
         );
         assert!(lint("const v = 1;\n", SourceType::mjs()).is_empty());
         assert!(lint("const v = html`<p>${", SourceType::mjs()).is_empty());
+    }
+
+    #[test]
+    fn reads_svg_templates_only_where_svg_comes_from_zerolith() {
+        assert_eq!(
+            codes(
+                "import { signal, svg } from \"zerolith\";\nconst r = signal(1);\nexport const dot = svg`<circle r=${r.get()}></circle>`;\n",
+                SourceType::mjs()
+            ),
+            vec!["template_frozen_read"]
+        );
+        assert!(
+            codes(
+                "import { svg } from \"lit\";\nexport const dot = (r) => svg`<circle r=${r.get()}></circle>`;\n",
+                SourceType::mjs()
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn reports_a_read_in_a_nested_template_once_on_its_own_template() {
+        let source = "import { html, signal, svg } from \"zerolith\";
+const x = signal(1);
+export const v = (ok) => html`<ul>${ok ? html`<li>${x.get()}</li>` : \"\"}<svg>${svg`<circle r=${x.get()}></circle>`}</svg></ul>`;
+";
+        let findings = lint(source, SourceType::mjs());
+        assert_eq!(
+            findings
+                .iter()
+                .map(|finding| (finding.code, finding.offset as usize))
+                .collect::<Vec<_>>(),
+            vec![
+                ("template_frozen_read", source.find("x.get()").unwrap()),
+                ("template_frozen_read", source.rfind("x.get()").unwrap()),
+            ]
+        );
     }
 
     #[test]

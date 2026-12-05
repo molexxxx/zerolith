@@ -95,7 +95,7 @@ The plugin also keeps `zerolith` and the packages built on its signals, `@zeroli
 
 For `vite build`, the plugin runs the template prepare pass ahead of every other transform:
 
-- Each `html` literal is scanned at build time with the same scanner the runtime uses, and the module registers the markup and the part table next to the literal through `prepared`, so the browser parses the static markup once and binds the template without scanning it. A build for the browser leaves the literal's own text out, since the browser builds the template from the markup, so the bundle carries each template's text once; a server build keeps it, as zerolith can stay outside a server bundle with its scanner.
+- Each `html` and `svg` literal is scanned at build time with the same scanner the runtime uses, and the module registers the markup and the part table next to the literal through `prepared`, so the browser parses the static markup once and binds the template without scanning it. A build for the browser leaves the literal's own text out, since the browser builds the template from the markup, so the bundle carries each template's text once; a server build keeps it, as zerolith can stay outside a server bundle with its scanner.
 - A template the scanner refuses is a build error at the literal, instead of an exception in the browser.
 - A template with no bindings goes one step further: its view is created once at module scope, and every render reuses it.
 - The scanner then leaves the bundle: the core's scanner module is replaced by one that reports `template_not_prepared`, which only a template the build never saw would hit.
