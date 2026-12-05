@@ -28,6 +28,12 @@ const INTERNAL = 64;
 const GUARDED = 128;
 /** Set on the effects that follow a signal another signal holds: one whose old content's cleanup throws as it runs again keeps running, as a binding does, so the page shows its new value. */
 const KEEPS = 256;
+/** Set on a reaction whose last run threw from its own function, not only from a flush of other effects, which a failed first run reads to dispose it. */
+const FAILED = 512;
+
+/** The keys of the fields most signals and reactions leave out. Symbols the module keeps, so nothing on Object.prototype can stand in for a field an object does not hold. */
+const EQUALS: unique symbol = Symbol();
+const CLEANUP: unique symbol = Symbol();
 
 /** Decides whether a new value counts as a change. */
 export type Equals<T> = (previous: T, next: T) => boolean;
@@ -461,12 +467,16 @@ class State<T> implements Signal<T>, Source
     targets: Edge | undefined = undefined;
     edge: Edge | undefined = undefined;
     private current: T;
-    private readonly equals: Equals<T>;
+    /** The equality given in the options, set only when one was, so a signal that compares with `Object.is` holds no field for it. */
+    declare private readonly [EQUALS]: Equals<T> | undefined;
 
-    constructor(value: T, equals: Equals<T>)
+    constructor(value: T, equals: Equals<T> | undefined)
     {
         this.current = value;
-        this.equals = equals;
+        if (equals !== undefined && equals !== null)
+        {
+            this[EQUALS] = equals;
+        }
     }
 
     get(): T
@@ -485,7 +495,8 @@ class State<T> implements Signal<T>, Source
         {
             throw fail("signal_written_inside_computed");
         }
-        if (this.equals(this.current, value))
+        const equals = this[EQUALS];
+        if (equals === undefined ? Object.is(this.current, value) : equals(this.current, value))
         {
             return;
         }
@@ -542,12 +553,16 @@ class Computed<T> implements ReadableSignal<T>, Source, Consumer
     private current: unknown = undefined;
     private seen = -1;
     private readonly fn: () => T;
-    private readonly equals: Equals<T>;
+    /** The equality given in the options, set only when one was, so a value that compares with `Object.is` holds no field for it. */
+    declare private readonly [EQUALS]: Equals<T> | undefined;
 
-    constructor(fn: () => T, equals: Equals<T>)
+    constructor(fn: () => T, equals: Equals<T> | undefined)
     {
         this.fn = fn;
-        this.equals = equals;
+        if (equals !== undefined && equals !== null)
+        {
+            this[EQUALS] = equals;
+        }
         remember(this);
     }
 
@@ -606,7 +621,8 @@ class Computed<T> implements ReadableSignal<T>, Source, Consumer
         {
             prepareSources(this);
             const value = this.fn();
-            if ((this.flags & HAS_ERROR) || this.version === 0 || !this.equals(this.current as T, value))
+            const equals = this[EQUALS];
+            if ((this.flags & HAS_ERROR) || this.version === 0 || !(equals === undefined ? Object.is(this.current, value) : equals(this.current as T, value)))
             {
                 this.current = value;
                 this.flags &= ~HAS_ERROR;
@@ -681,9 +697,8 @@ abstract class Reaction implements Consumer, OwnerNode, Child
     next: Reaction | undefined = undefined;
     children: Child | undefined = undefined;
     previous: Child | undefined = undefined;
-    protected cleanup: (() => void) | undefined = undefined;
-    /** True after a run whose own function threw, as opposed to a run whose flush threw for another effect. */
-    failed = false;
+    /** The cleanup the effect's last run returned, set only on an effect whose function returned one, so a binding never holds the field. */
+    declare protected [CLEANUP]: (() => void) | undefined;
 
     constructor()
     {
@@ -719,7 +734,7 @@ abstract class Reaction implements Consumer, OwnerNode, Child
                 {
                     if (typeof cleanup === "function")
                     {
-                        this.cleanup = cleanup as () => void;
+                        this[CLEANUP] = cleanup as () => void;
                     }
                     else if (isThenable(cleanup))
                     {
@@ -771,7 +786,7 @@ abstract class Reaction implements Consumer, OwnerNode, Child
                 }
             }
         }
-        this.failed = threw && failed;
+        this.flags = threw && failed ? this.flags | FAILED : this.flags & ~FAILED;
         this.flags &= ~RUNNING;
         finish(failed, failure);
     }
@@ -806,8 +821,11 @@ abstract class Reaction implements Consumer, OwnerNode, Child
     {
         const children = this.children;
         this.children = undefined;
-        const cleanup = this.cleanup;
-        this.cleanup = undefined;
+        const cleanup = this[CLEANUP];
+        if (cleanup !== undefined)
+        {
+            this[CLEANUP] = undefined;
+        }
         if (children === undefined && cleanup === undefined)
         {
             return undefined;
@@ -1023,7 +1041,7 @@ function adopt(child: Child): void
 /** Creates a writable signal. */
 export function signal<T>(initial: T, options?: SignalOptions<T>): Signal<T>
 {
-    const node = new State(initial, options?.equals ?? Object.is);
+    const node = new State(initial, options?.equals);
     trackNode(node, "state", options?.name, inspectSource);
     return node;
 }
@@ -1048,7 +1066,7 @@ function inspectEffect(): { observers: number }
 /** Creates a lazily evaluated, memoized value derived from other signals. The function must not write signals. */
 export function computed<T>(fn: () => T, options?: SignalOptions<T>): ReadableSignal<T>
 {
-    const node = new Computed(fn, options?.equals ?? Object.is);
+    const node = new Computed(fn, options?.equals);
     trackNode(node, "computed", options?.name, inspectComputed, fn);
     return node;
 }
@@ -1115,7 +1133,7 @@ function start(node: Reaction): Disposable
 /** The error to throw for a new reaction whose first run threw `error`. A reaction whose own function threw is disposed, and `error` joined by the error of a cleanup that threw as it went; one whose run only flushed another effect's error is kept and given to the owner. Kept apart from `start`, which runs for every effect and binding, so that one stays small. */
 function failedStart(node: Reaction, error: unknown): unknown
 {
-    if (!node.failed)
+    if (!(node.flags & FAILED))
     {
         adopt(node);
         return error;
@@ -1285,11 +1303,15 @@ export class OwnerScope implements Owner, OwnerNode, Child
 {
     children: Child | undefined = undefined;
     previous: Child | undefined = undefined;
-    private readonly inside: boolean;
+    /** Set only on a scope the dev tools made, which runs its functions as theirs, so the scopes an application makes hold no field for it. */
+    declare private readonly inside: true | undefined;
 
     constructor(inside: boolean)
     {
-        this.inside = inside;
+        if (inside)
+        {
+            this.inside = true;
+        }
     }
 
     run<T>(fn: () => T): T
@@ -1318,6 +1340,9 @@ export class OwnerScope implements Owner, OwnerNode, Child
         }
     }
 }
+
+/** Stands in for the dev tools' mark on every scope without one, before anything on Object.prototype could. */
+Object.defineProperty(OwnerScope.prototype, "inside", { value: undefined, writable: true });
 
 /**
  * Runs `fn` untracked as the owner of every effect and scope created inside

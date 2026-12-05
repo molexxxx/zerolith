@@ -935,3 +935,76 @@ describe("diagnostics", () =>
         expect(seen).toEqual(["effect_async"]);
     });
 });
+
+describe("the fields a signal, a reaction, or a scope leaves out", () =>
+{
+    it("takes an equals of null, as plain JavaScript can pass, as the default", () =>
+    {
+        const value = signal<number>(0, { equals: null as unknown as (a: number, b: number) => boolean });
+        const doubled = computed(() => value.get() * 2, { equals: null as unknown as (a: number, b: number) => boolean });
+        const seen: number[] = [];
+        const stop = effect(() =>
+        {
+            seen.push(doubled.get());
+        });
+        value.set(1);
+        value.set(1);
+        value.set(2);
+        expect(seen).toEqual([0, 2, 4]);
+        stop();
+    });
+
+    it("reads nothing a polluted Object.prototype holds under those fields' names", () =>
+    {
+        const polluted = Object.prototype as Record<string, unknown>;
+        polluted["equals"] = (): boolean => true;
+        polluted["cleanup"] = (): void =>
+        {
+            throw new Error("polluted cleanup");
+        };
+        polluted["inside"] = true;
+        try
+        {
+            const value = signal(0);
+            const doubled = computed(() => value.get() * 2);
+            const seen: number[] = [];
+            const handle = scope(() =>
+            {
+                effect(() =>
+                {
+                    seen.push(doubled.get());
+                });
+            });
+            value.set(1);
+            expect(seen).toEqual([0, 2]);
+            handle.dispose();
+        }
+        finally
+        {
+            delete polluted["equals"];
+            delete polluted["cleanup"];
+            delete polluted["inside"];
+        }
+    });
+
+    it("runs an effect's cleanup once when its next run returns none", () =>
+    {
+        const value = signal(0);
+        const calls: string[] = [];
+        const stop = effect(() =>
+        {
+            if (value.get() === 0)
+            {
+                return () =>
+                {
+                    calls.push("cleanup");
+                };
+            }
+            return undefined;
+        });
+        value.set(1);
+        value.set(2);
+        stop();
+        expect(calls).toEqual(["cleanup"]);
+    });
+});
