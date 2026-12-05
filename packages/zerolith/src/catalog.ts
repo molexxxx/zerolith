@@ -247,6 +247,6 @@ export const diagnosticCatalog: Readonly<Partial<Record<DiagnosticCode, Diagnost
     request_timed_out:
     {
         cause: "A request through @zerolith/client did not finish within its timeout, the call's or the client's, so the client aborted its signal and the call failed.",
-        fix: "Raise timeout for an endpoint that is slow by nature, or pass timeout: 0 to a call that may run long, such as a large upload."
+        fix: "Raise timeout for an endpoint that is slow by nature, pass timeout: 0 to a call that may run long, such as a large upload, or give a query a retry so a request that times out now and then is sent again."
     }
 };

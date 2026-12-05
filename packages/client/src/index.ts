@@ -4,7 +4,7 @@
  * OpenAPI document; the client itself knows nothing about the server beyond
  * its paths. Failures are RFC 9457 problems, thrown as `ProblemError`.
  */
-import { PROBLEM_MEDIA_TYPE, type Problem, type Resource, ZerolithError, diagnostic, isProblem, resource } from "zerolith";
+import { PROBLEM_MEDIA_TYPE, type Problem, type Resource, type ResourceOptions, ZerolithError, diagnostic, hasOwner, isProblem, onDispose, resource } from "zerolith";
 import { release } from "./release.js";
 
 /**
@@ -72,6 +72,17 @@ export interface CallOptions
     referrerPolicy?: ReferrerPolicy;
 }
 
+/** Options for `query` on either client: the options of the call each run makes, and when a failed run is tried again, as `resource` takes them. Each run has its own timeout, the call's or the client's, and fails with `request_timed_out` past it. */
+export interface QueryOptions extends CallOptions
+{
+    /** How many more runs follow a failed one: none by default, `Infinity` to keep trying. A request that could not be built, a headers function that throws included, one whose body was a stream, or one whose caller's signal has aborted, is not sent again, and an abort while a retry waits ends the query with the signal's reason. */
+    retry?: number;
+    /** Milliseconds before the first retry, 250 by default, doubling for each retry after it until it reaches 30 seconds. */
+    backoff?: number;
+    /** Whether a failure is worth another run, given what the run rejected with and its number; every failure is by default, a `ProblemError` for a 404 included. */
+    retryIf?: (error: unknown, attempt: number) => boolean;
+}
+
 type InputArgs<Op extends Operation> = Record<never, never> extends Input<Op> ? [input?: Input<Op>, options?: CallOptions] : [input: Input<Op>, options?: CallOptions];
 
 /** Sends a request. The default is `fetch`; a test or an Electron bridge can answer in process. */
@@ -116,8 +127,8 @@ export interface Client<A extends Contract<A>>
 {
     /** Calls an operation and resolves with its output, or rejects with a `ProblemError` for a response outside 2xx. */
     call<K extends keyof A>(name: K, ...args: InputArgs<A[K]>): Promise<Output<A[K]>>;
-    /** A resource over an operation: it calls again when the signals read by `input` change, and is idle while `input` returns undefined. */
-    query<K extends keyof A>(name: K, input: () => Input<A[K]> | undefined, options?: CallOptions): Resource<Output<A[K]>>;
+    /** A resource over an operation: it calls again when the signals read by `input` change, is idle while `input` returns undefined, and runs again after a failure as `options` says. */
+    query<K extends keyof A>(name: K, input: () => Input<A[K]> | undefined, options?: QueryOptions): Resource<Output<A[K]>>;
     /** The `Request` a call would send, for tests and custom transports. */
     request<K extends keyof A>(name: K, ...args: InputArgs<A[K]>): Request;
 }
@@ -143,8 +154,8 @@ export interface HttpClient
 {
     /** Sends a request and resolves with its body as `T`, which nothing checks: parsed JSON, text, a Blob, or undefined for an empty JSON or text body; a HEAD request resolves with undefined for a JSON or text type and an empty Blob of any other; rejects with a `ProblemError` for a status outside 2xx. */
     call<T = unknown>(path: HttpPath, input?: HttpInput, options?: CallOptions): Promise<T>;
-    /** A resource over a request: sent again when the signals `input` reads change, and idle while it returns undefined. */
-    query<T = unknown>(path: HttpPath, input: () => HttpInput | undefined, options?: CallOptions): Resource<T>;
+    /** A resource over a request: sent again when the signals `input` reads change, idle while it returns undefined, and run again after a failure as `options` says. */
+    query<T = unknown>(path: HttpPath, input: () => HttpInput | undefined, options?: QueryOptions): Resource<T>;
     /** The `Request` a call would send, as the transport receives it, with the call's signal and no timeout; it throws for a path or an input the client refuses. */
     request(path: HttpPath, input?: HttpInput, options?: CallOptions): Request;
     /** Sends a request and resolves with the 2xx `Response` itself, unread, for its status, its headers, or a body to stream; rejects with a `ProblemError` otherwise. The timeout ends when the response arrives, and the call's signal still ends the body. */
@@ -563,6 +574,106 @@ async function exchange<T>(transport: Transport, call: CallOptions, fallback: nu
     }
 }
 
+/** Whether an input's body is a stream, which a request reads once. */
+function streamBody(input: unknown): boolean
+{
+    return typeof ReadableStream === "function" && typeof input === "object" && input !== null && (input as { body?: unknown }).body instanceof ReadableStream;
+}
+
+/**
+ * A resource whose every run is one call with the call options in `options`,
+ * read again for each run, and run again after a failure as its `retry`,
+ * `backoff`, and `retryIf` say, except a failure another run cannot change:
+ * a request that could not be built, a body that was a stream, or a caller's
+ * signal that aborted. `run` passes the request it built through `sent`. An
+ * abort of the failed run's signal while a retry waits ends the query with
+ * its reason, sending nothing more; the query going idle ends the wait.
+ */
+function queried<P, T>(input: () => P | undefined, options: QueryOptions, run: (params: P, call: CallOptions, sent: (request: Request) => Request) => Promise<T>): Resource<T>
+{
+    let built = false;
+    let once = false;
+    let caller: AbortSignal | undefined;
+    let retrying = false;
+    let waiting: AbortSignal | undefined;
+    const sent = (request: Request): Request =>
+    {
+        built = true;
+        return request;
+    };
+    const end = (): void =>
+    {
+        waiting = undefined;
+        made.reload();
+    };
+    const unwait = (): void =>
+    {
+        waiting?.removeEventListener("abort", end);
+        waiting = undefined;
+    };
+    const patience: ResourceOptions<P, T> = {
+        params: () =>
+        {
+            let next: P | undefined;
+            try
+            {
+                next = input();
+            }
+            finally
+            {
+                if (next === undefined)
+                {
+                    unwait();
+                    retrying = false;
+                }
+            }
+            return next;
+        },
+        loader: ({ params, abort }) =>
+        {
+            unwait();
+            const again = retrying;
+            retrying = false;
+            built = false;
+            once = streamBody(params);
+            caller = options.signal;
+            if (again && caller?.aborted === true)
+            {
+                return Promise.reject(reasonOf(caller));
+            }
+            return withSignals(abort, caller, (signal) => run(params, { ...options, signal }, sent));
+        },
+        retryIf: (error, attempt) =>
+        {
+            if (!built || once || caller?.aborted === true || (options.retryIf !== undefined && !options.retryIf(error, attempt)))
+            {
+                return false;
+            }
+            retrying = true;
+            if (caller !== undefined)
+            {
+                waiting = caller;
+                caller.addEventListener("abort", end, { once: true });
+            }
+            return true;
+        }
+    };
+    if (options.retry !== undefined)
+    {
+        patience.retry = options.retry;
+    }
+    if (options.backoff !== undefined)
+    {
+        patience.backoff = options.backoff;
+    }
+    const made = resource(patience);
+    if (hasOwner())
+    {
+        onDispose(unwait);
+    }
+    return made;
+}
+
 /**
  * Creates a client for a generated route table. `routes` and the `Api`
  * type parameter come from the same generated module, so an operation
@@ -592,12 +703,9 @@ export function createClient<A extends Contract<A>>(routes: RouteTable<A>, optio
         {
             return call(name, args[0] as LooseInput | undefined, args[1]) as Promise<Output<A[K]>>;
         },
-        query<K extends keyof A>(name: K, input: () => Input<A[K]> | undefined, callOptions: CallOptions = {}): Resource<Output<A[K]>>
+        query<K extends keyof A>(name: K, input: () => Input<A[K]> | undefined, queryOptions: QueryOptions = {}): Resource<Output<A[K]>>
         {
-            return resource<Input<A[K]>, Output<A[K]>>({
-                params: input,
-                loader: ({ params, abort }) => withSignals(abort, callOptions.signal, (signal) => call(name, params as LooseInput, { ...callOptions, signal }) as Promise<Output<A[K]>>)
-            });
+            return queried<Input<A[K]>, Output<A[K]>>(input, queryOptions, (params, callOptions, sent) => exchange(transport, callOptions, options.timeout, (signal) => sent(request(name, params as LooseInput, callOptions, signal)), settle, false) as Promise<Output<A[K]>>);
         },
         request<K extends keyof A>(name: K, ...args: InputArgs<A[K]>): Request
         {
@@ -816,12 +924,9 @@ export function createHttpClient(options: ClientOptions = {}): HttpClient
         {
             return call<T>(path, input, callOptions);
         },
-        query<T = unknown>(path: HttpPath, input: () => HttpInput | undefined, callOptions: CallOptions = {}): Resource<T>
+        query<T = unknown>(path: HttpPath, input: () => HttpInput | undefined, queryOptions: QueryOptions = {}): Resource<T>
         {
-            return resource<HttpInput, T>({
-                params: input,
-                loader: ({ params, abort }) => withSignals(abort, callOptions.signal, (signal) => call<T>(path, params, { ...callOptions, signal }))
-            });
+            return queried<HttpInput, T>(input, queryOptions, (params, callOptions, sent) => exchange(transport, callOptions, options.timeout, (signal) => sent(build(path, params, callOptions, signal)), settle, false) as Promise<T>);
         },
         request(path: HttpPath, input?: HttpInput, callOptions: CallOptions = {}): Request
         {

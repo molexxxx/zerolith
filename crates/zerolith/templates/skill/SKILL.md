@@ -44,6 +44,7 @@ zerolith is a standalone frontend framework. A component is a function that runs
 | A form that posts | `@zerolith/forms`: native forms with fetch, pending state, and field errors as RFC 9457 problems |
 | A typed backend call | `@zerolith/client`, generated from an OpenAPI document with `zerolith-client` |
 | A backend call without an OpenAPI document | `createHttpClient` from `@zerolith/client` |
+| A backend query that tries again after a failure | `query` on either client with `retry`, `backoff`, and `retryIf` |
 | Messages and formatting | `@zerolith/i18n` |
 | Focus trap, roving tabindex, announcements | `@zerolith/a11y` |
 | A value kept across reloads and tabs, undo and redo, a debounced or throttled signal, the selected row | `@zerolith/state` |

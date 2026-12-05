@@ -87,6 +87,28 @@ A call that runs past its timeout fails differently: it rejects with a `Zerolith
 
 `results` is a resource like any other, as the [signals guide](signals.md#async-values) describes: `results.get()` is the latest output, kept while the next request runs, `results.pending` is true while a request is in flight, and `results.error` holds the `ProblemError` of a failed call.
 
+### Run a failed query again
+
+A query takes a call's options, and three more that say when a failed run is tried again. Here a dropped connection, a timeout, or a server error is tried twice more, and a 4xx problem fails at once:
+
+@include packages/client/test/examples/client.example.test.ts#query-retry
+
+| Query option | What it does |
+| --- | --- |
+| `retry` | How many more runs follow a failed one: none by default, `Infinity` to keep trying |
+| `backoff` | Milliseconds before the first retry, 250 by default, doubling for each retry after it until it reaches 30 seconds |
+| `retryIf` | Whether a failure is worth another run, given the error and the run's number; every failure is by default, a 4xx problem included |
+
+How the runs behave:
+
+- Each run is one call with the query's call options. It gets its own timer, the query's `timeout` or the client's, and a run past it fails with `request_timed_out`, which `retryIf` sees like any other failure.
+- The call options are read again for each run, and a headers function runs again, so a retry sends a refreshed token.
+- A request that could not be built fails once, since another run would fail the same way: a refused path, a missing parameter, or a headers function that throws. So does a request whose body was a stream, which a request reads once, and a run whose `signal` has aborted.
+- An abort of the query's `signal` while a retry waits ends the query at once, with the signal's reason as its error, and sends nothing more. `results.attempt` then reads 1, not the number of runs sent.
+- `results.pending` stays true through the retries, `results.attempt` counts the runs, and a retry still waiting is dropped when the input changes, on `reload()`, and on disposal.
+- A query runs again whatever method it sends, as a search sent with POST may need. A write belongs in `call`, which never runs again on its own, since a write whose response timed out or was lost may have reached the server.
+- `retryIf` reads `error.response.status`, the status the server sent, rather than `error.problem.status`, which the body sets.
+
 ## Options
 
 | Option | What it does |
@@ -120,7 +142,7 @@ It shares the typed client's options, headers, bodies, problems, and timeouts. I
 | `call(path, input, options)` | Sends the request and resolves with the parsed body: JSON, text, a `Blob`, or `undefined` for an empty body; a HEAD request resolves with `undefined` for a JSON or text type and an empty `Blob` of any other |
 | `send(path, input, options)` | Resolves with the 2xx `Response` itself, unread, for its headers or a body to stream; a timeout ends when the response arrives, and the call's `signal` still ends the body |
 | `request(path, input, options)` | The `Request` a call would send, without sending it |
-| `query(path, input, options)` | A resource over a request, sent again when the signals `input` reads change |
+| `query(path, input, options)` | A resource over a request, sent again when the signals `input` reads change, and after a failure as its `retry`, `backoff`, and `retryIf` say |
 
 @include packages/client/test/examples/client.example.test.ts#http-send
 

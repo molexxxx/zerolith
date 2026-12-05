@@ -97,6 +97,34 @@ describe("client guide", () =>
         await vi.waitFor(() => expect(results.get()?.items.map((item) => item.title)).toEqual(["Forms"]));
     });
 
+    it("runs a query again after a failure that can pass", async () =>
+    {
+        let calls = 0;
+        vi.stubGlobal("fetch", (request: Request) =>
+        {
+            calls++;
+            return Promise.resolve(calls === 1 ? new Response(null, { status: 503 }) : server(request));
+        });
+        const api = createClient<Api>(routes, { baseUrl: "https://notes.example" });
+        // #region query-retry
+        const search = signal("rout");
+        const input = () => ({ query: { q: search.get() } });
+        const results = api.query("listNotes", input, {
+            timeout: 5000,
+            retry: 2,
+            backoff: 500,
+            retryIf: (error) =>
+                !(error instanceof ProblemError) || error.response.status >= 500
+        });
+        // #endregion query-retry
+        await vi.waitFor(() => expect(results.get()?.items.map((item) => item.title)).toEqual(["Routing"]), { timeout: 3000 });
+        expect(calls).toBe(2);
+        expect(results.attempt.get()).toBe(2);
+        const missing = api.query("getNote", () => ({ params: { id: "missing" } }), { retry: 2, backoff: 1, retryIf: (error) => !(error instanceof ProblemError) || error.response.status >= 500 });
+        await vi.waitFor(() => expect(missing.error.get()).toBeInstanceOf(ProblemError));
+        expect(missing.attempt.get()).toBe(1);
+    });
+
     it("calls a backend without a contract", async () =>
     {
         vi.stubGlobal("fetch", (request: Request) => Promise.resolve(server(request)));

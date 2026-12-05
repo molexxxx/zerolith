@@ -1,5 +1,6 @@
+import { getEventListeners } from "node:events";
 import { describe, expect, it, vi } from "vitest";
-import { ZerolithError } from "zerolith";
+import { ZerolithError, scope, signal } from "zerolith";
 import { type HttpPath, type Transport, ProblemError, createHttpClient } from "@zerolith/client";
 
 /** A transport that records each request and answers with `respond`. */
@@ -262,5 +263,197 @@ describe("createHttpClient", () =>
         const failure: unknown = await http.call("/slow", { method: "post" }).catch((error: unknown) => error);
         expect((failure as ZerolithError).diagnostic.code).toBe("request_timed_out");
         expect((failure as ZerolithError).diagnostic.args).toEqual({ method: "POST", ms: 20 });
+    });
+});
+
+describe("query options", () =>
+{
+    it("runs a failed query again as retry and backoff ask, and holds the value once a run succeeds", async () =>
+    {
+        let runs = 0;
+        const http = createHttpClient({
+            baseUrl: "https://api.test",
+            transport: async (request) =>
+            {
+                runs++;
+                return runs <= 2 ? new Response(null, { status: 503 }) : Response.json({ url: request.url });
+            }
+        });
+        const notes = http.query<{ url: string }>("/notes", () => ({}), { retry: 2, backoff: 1 });
+        await vi.waitFor(() => expect(notes.get()?.url).toBe("https://api.test/notes"));
+        expect(runs).toBe(3);
+        expect(notes.attempt.get()).toBe(3);
+    });
+
+    it("stops when retryIf says so, and passes it the error and the run's number", async () =>
+    {
+        const seen: [unknown, number][] = [];
+        const http = createHttpClient({ baseUrl: "https://api.test", transport: async () => new Response(null, { status: 404 }) });
+        const notes = http.query("/notes", () => ({}), {
+            retry: 5,
+            backoff: 1,
+            retryIf: (error, attempt) =>
+            {
+                seen.push([error, attempt]);
+                return !(error instanceof ProblemError) || error.response.status >= 500;
+            }
+        });
+        await vi.waitFor(() => expect(notes.error.get()).toBeInstanceOf(ProblemError));
+        expect(seen).toHaveLength(1);
+        expect(seen[0]?.[1]).toBe(1);
+    });
+
+    it("does not run again a query whose request could not be built, or whose caller's signal aborted", async () =>
+    {
+        let sent = 0;
+        let ask = 0;
+        const http = createHttpClient({
+            baseUrl: "https://api.test",
+            transport: async (request) =>
+            {
+                sent++;
+                if (request.signal.aborted)
+                {
+                    throw request.signal.reason;
+                }
+                return new Response(null, { status: 503 });
+            }
+        });
+        const refused = http.query("//evil.test/x", () => ({}), { retry: 5, backoff: 1, retryIf: () => ++ask > 0 });
+        await vi.waitFor(() => expect(refused.error.get()).toBeInstanceOf(ZerolithError));
+        const headless = createHttpClient({
+            baseUrl: "https://api.test",
+            headers: () =>
+            {
+                throw new Error("no token");
+            }
+        });
+        const tokenless = headless.query("/notes", () => ({}), { retry: 5, backoff: 1 });
+        await vi.waitFor(() => expect((tokenless.error.get() as Error | undefined)?.message).toBe("no token"));
+        const caller = new AbortController();
+        const reason = new Error("left the page");
+        caller.abort(reason);
+        const aborted = http.query("/notes", () => ({}), { retry: 5, backoff: 1, signal: caller.signal });
+        await vi.waitFor(() => expect(aborted.error.get()).toBe(reason));
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        expect([refused.attempt.get(), tokenless.attempt.get(), aborted.attempt.get()]).toEqual([1, 1, 1]);
+        expect(ask).toBe(0);
+        expect(sent).toBeLessThanOrEqual(1);
+    });
+
+    it("does not run again a request whose headers function threw a value that is not an object", async () =>
+    {
+        let asked = 0;
+        const http = createHttpClient({
+            baseUrl: "https://api.test",
+            headers: () =>
+            {
+                asked++;
+                // oxlint-disable-next-line no-throw-literal
+                throw "no token";
+            }
+        });
+        const notes = http.query("/notes", () => ({}), { retry: 5, backoff: 1 });
+        await vi.waitFor(() => expect(notes.error.get()).toBe("no token"));
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        expect([notes.attempt.get(), asked]).toEqual([1, 1]);
+    });
+
+    it("does not run again a request whose body was a stream, which a request reads once", async () =>
+    {
+        const { transport, requests } = recorder(() => new Response(null, { status: 503 }));
+        const http = createHttpClient({ baseUrl: "https://api.test", transport });
+        const body = new ReadableStream({
+            start(controller)
+            {
+                controller.enqueue(new TextEncoder().encode("q=1"));
+                controller.close();
+            }
+        });
+        const results = http.query("/search", () => ({ method: "post", body }), { retry: 2, backoff: 1 });
+        await vi.waitFor(() => expect(results.error.get()).toBeInstanceOf(ProblemError));
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        expect((results.error.get() as ProblemError).response.status).toBe(503);
+        expect(results.attempt.get()).toBe(1);
+        expect(requests).toHaveLength(1);
+    });
+
+    it("ends a query at once with the reason when its caller's signal aborts while a retry waits, and sends nothing more", async () =>
+    {
+        const { transport, requests } = recorder(() => new Response(null, { status: 503 }));
+        const http = createHttpClient({ baseUrl: "https://api.test", transport });
+        const caller = new AbortController();
+        const notes = http.query("/notes", () => ({}), { retry: 5, backoff: 60_000, signal: caller.signal });
+        await vi.waitFor(() => expect(requests).toHaveLength(1));
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(getEventListeners(caller.signal, "abort")).toHaveLength(1);
+        expect(notes.pending.get()).toBe(true);
+        const reason = new Error("left the page");
+        caller.abort(reason);
+        await vi.waitFor(() => expect(notes.error.get()).toBe(reason));
+        expect(notes.status.get()).toBe("error");
+        expect(notes.attempt.get()).toBe(1);
+        expect(requests).toHaveLength(1);
+        expect(getEventListeners(caller.signal, "abort")).toHaveLength(0);
+    });
+
+    it("stops listening to the caller's signal when the query is disposed while a retry waits", async () =>
+    {
+        const { transport, requests } = recorder(() => new Response(null, { status: 503 }));
+        const http = createHttpClient({ baseUrl: "https://api.test", transport });
+        const caller = new AbortController();
+        const owned = scope(() => http.query("/notes", () => ({}), { retry: 5, backoff: 60_000, signal: caller.signal }));
+        await vi.waitFor(() => expect(requests).toHaveLength(1));
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(getEventListeners(caller.signal, "abort")).toHaveLength(1);
+        owned.dispose();
+        expect(getEventListeners(caller.signal, "abort")).toHaveLength(0);
+        caller.abort();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(requests).toHaveLength(1);
+    });
+
+    it("stops listening to the caller's signal when the query goes idle while a retry waits", async () =>
+    {
+        const { transport, requests } = recorder(() => new Response(null, { status: 503 }));
+        const http = createHttpClient({ baseUrl: "https://api.test", transport });
+        const caller = new AbortController();
+        const search = signal<string | undefined>("a");
+        const notes = http.query("/notes", () => (search.get() === undefined ? undefined : { query: { q: search.get() } }), { retry: 5, backoff: 60_000, signal: caller.signal });
+        await vi.waitFor(() => expect(requests).toHaveLength(1));
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(getEventListeners(caller.signal, "abort")).toHaveLength(1);
+        search.set(undefined);
+        expect(notes.status.get()).toBe("idle");
+        expect(getEventListeners(caller.signal, "abort")).toHaveLength(0);
+    });
+
+    it("reads the call options again for every run, as a reload shows", async () =>
+    {
+        const { transport, requests } = recorder();
+        const http = createHttpClient({ baseUrl: "https://api.test", transport });
+        const options: { headers: Record<string, string> } = { headers: { authorization: "Bearer a" } };
+        const notes = http.query("/notes", () => ({}), options);
+        await vi.waitFor(() => expect(notes.status.get()).toBe("resolved"));
+        options.headers = { authorization: "Bearer b" };
+        notes.reload();
+        await vi.waitFor(() => expect(requests).toHaveLength(2));
+        expect(requests.map((request) => request.headers.get("authorization"))).toEqual(["Bearer a", "Bearer b"]);
+    });
+
+    it("gives each run its own timeout, and runs again one that timed out", async () =>
+    {
+        let runs = 0;
+        const http = createHttpClient({
+            baseUrl: "https://api.test",
+            transport: async () =>
+            {
+                runs++;
+                return runs === 1 ? new Promise<Response>(() => undefined) : Response.json({ ok: true });
+            }
+        });
+        const notes = http.query<{ ok: boolean }>("/notes", () => ({}), { timeout: 20, retry: 1, backoff: 1 });
+        await vi.waitFor(() => expect(notes.get()).toEqual({ ok: true }));
+        expect(runs).toBe(2);
     });
 });

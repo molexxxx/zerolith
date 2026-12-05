@@ -33,7 +33,7 @@ interface CallOptions
 interface Client<A extends Contract<A>>
 {
     call<K extends keyof A>(name: K, ...args: InputArgs<A[K]>): Promise<Output<A[K]>>
-    query<K extends keyof A>(name: K, input: () => Input<A[K]> | undefined, options?: CallOptions): Resource<Output<A[K]>>
+    query<K extends keyof A>(name: K, input: () => Input<A[K]> | undefined, options?: QueryOptions): Resource<Output<A[K]>>
     request<K extends keyof A>(name: K, ...args: InputArgs<A[K]>): Request
 }
 
@@ -48,7 +48,7 @@ interface ClientOptions
 interface HttpClient
 {
     call<T = unknown>(path: HttpPath, input?: HttpInput, options?: CallOptions): Promise<T>
-    query<T = unknown>(path: HttpPath, input: () => HttpInput | undefined, options?: CallOptions): Resource<T>
+    query<T = unknown>(path: HttpPath, input: () => HttpInput | undefined, options?: QueryOptions): Resource<T>
     request(path: HttpPath, input?: HttpInput, options?: CallOptions): Request
     send(path: HttpPath, input?: HttpInput, options?: CallOptions): Promise<Response>
 }
@@ -69,6 +69,13 @@ interface Operation
     readonly query?: Record<string, unknown>
     readonly body?: unknown
     readonly output: unknown
+}
+
+interface QueryOptions extends CallOptions
+{
+    retry?: number
+    backoff?: number
+    retryIf?: (error: unknown, attempt: number) => boolean
 }
 
 type Contract<A> = { readonly [K in keyof A]: Operation }

@@ -132,6 +132,21 @@ describe("createClient", () =>
         await vi.waitFor(() => expect(note.status.get()).toBe("idle"));
     });
 
+    it("query runs a failed call again with fresh headers, and not one an input refused", async () =>
+    {
+        let token = 0;
+        const { transport, requests } = recorder(() => (requests.length === 1 ? new Response(null, { status: 503 }) : Response.json({ items: [], next: null })));
+        const api = createClient<Api>(routes, { baseUrl: "https://api.test", transport, headers: () => ({ authorization: `Bearer ${++token}` }) });
+        const notes = api.query("listNotes", () => ({}), { retry: 1, backoff: 1 });
+        await vi.waitFor(() => expect(notes.get()).toEqual({ items: [], next: null }));
+        expect(requests.map((request) => request.headers.get("authorization"))).toEqual(["Bearer 1", "Bearer 2"]);
+        const refused = api.query("getNote", () => ({ params: { id: ".." } }), { retry: 3, backoff: 1 });
+        await vi.waitFor(() => expect(refused.error.get()).toBeInstanceOf(TypeError));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(refused.attempt.get()).toBe(1);
+        expect(requests).toHaveLength(2);
+    });
+
     it("is typed by the generated contract", () =>
     {
         const api = createClient<Api>(routes, { baseUrl: "https://api.test" });
