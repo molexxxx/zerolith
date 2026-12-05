@@ -160,6 +160,12 @@ Cause: A ref binding received something other than a writable signal or a functi
 
 Fix: Pass a signal created with signal<Element | undefined>(undefined) or a callback that receives the element.
 
+## request_path_invalid
+
+Cause: A client from createHttpClient was given a path it does not send: not a string, neither a path from the base URL's root nor an absolute URL, holding a backslash, a space or control character, a fragment, or a dot segment, or resolving outside the client's base URL, any of which could take the request and its headers away from the base.
+
+Fix: Write the path from the base URL's root with placeholders, such as /notes/{id}, and pass the values in params and query, which the client encodes; the reason argument names the rule the path broke, and another origin takes a client of its own.
+
 ## request_timed_out
 
 Cause: A request through @zerolith/client did not finish within its timeout, the call's or the client's, so the client aborted its signal and the call failed.

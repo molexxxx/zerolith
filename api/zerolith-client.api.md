@@ -4,6 +4,7 @@ Every export of `@zerolith/client` with its signature, generated from the source
 
 ```ts
 function createClient<A extends Contract<A>>(routes: RouteTable<A>, options?: ClientOptions): Client<A>
+function createHttpClient(options?: ClientOptions): HttpClient
 
 class ProblemError extends Error
 {
@@ -44,6 +45,22 @@ interface ClientOptions
     timeout?: number
 }
 
+interface HttpClient
+{
+    call<T = unknown>(path: HttpPath, input?: HttpInput, options?: CallOptions): Promise<T>
+    query<T = unknown>(path: HttpPath, input: () => HttpInput | undefined, options?: CallOptions): Resource<T>
+    request(path: HttpPath, input?: HttpInput, options?: CallOptions): Request
+    send(path: HttpPath, input?: HttpInput, options?: CallOptions): Promise<Response>
+}
+
+interface HttpInput
+{
+    method?: Method
+    params?: Record<string, string | number | boolean>
+    query?: Record<string, unknown>
+    body?: unknown
+}
+
 interface Operation
 {
     readonly method: Method
@@ -55,6 +72,7 @@ interface Operation
 }
 
 type Contract<A> = { readonly [K in keyof A]: Operation }
+type HttpPath = `/${string}` | `${string}://${string}`
 type Input<Op extends Operation> = Omit<Op, "method" | "path" | "output">
 type Method = "get" | "put" | "post" | "delete" | "options" | "head" | "patch" | "query" | (string & {})
 type Output<Op extends Operation> = Op["output"]

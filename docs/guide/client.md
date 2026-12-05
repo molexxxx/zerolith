@@ -1,6 +1,6 @@
 ---
 title: Typed client
-description: Generate a route table and types from an OpenAPI document, call operations with checked inputs, and read failures as problems, against any backend.
+description: Generate a route table and types from an OpenAPI document, call operations with checked inputs, and read failures as problems, against any backend, or call a backend that publishes no contract.
 order: 7
 group: Building apps
 ---
@@ -106,6 +106,49 @@ Each call also takes options of its own as its last argument:
 | `cache`, `credentials`, `integrity`, `keepalive`, `mode`, `priority`, `redirect`, `referrer`, `referrerPolicy` | Go to the call's `Request` as fetch takes them. A message port or a transport that answers in process does not read them |
 
 `request` takes the same arguments as `call` and returns the `Request` a call would send, without sending it or starting a timer.
+
+## Without a contract
+
+A backend that publishes no OpenAPI document gets `createHttpClient`, from the same package. A call names a path under the base URL and its input, and resolves with the body as the type you name, which nothing checks:
+
+@include packages/client/test/examples/client.example.test.ts#http
+
+It shares the typed client's options, headers, bodies, problems, and timeouts. Its methods:
+
+| Method | What it does |
+| --- | --- |
+| `call(path, input, options)` | Sends the request and resolves with the parsed body: JSON, text, a `Blob`, or `undefined` for an empty body; a HEAD request resolves with `undefined` for a JSON or text type and an empty `Blob` of any other |
+| `send(path, input, options)` | Resolves with the 2xx `Response` itself, unread, for its headers or a body to stream; a timeout ends when the response arrives, and the call's `signal` still ends the body |
+| `request(path, input, options)` | The `Request` a call would send, without sending it |
+| `query(path, input, options)` | A resource over a request, sent again when the signals `input` reads change |
+
+@include packages/client/test/examples/client.example.test.ts#http-send
+
+The input is an object of `method`, `get` when left out and sent uppercased, `params` for the path's `{name}` placeholders, `query`, and `body`. Any other key throws, so data meant for the body never goes out as an empty GET.
+
+### Paths stay under the base
+
+Every URL the client builds stays under its base URL, so its headers, a bearer token among them, go to no other origin or path it builds. A path that could leave fails with `request_path_invalid` before anything is sent, and the error's `reason` names the rule:
+
+| Reason | The path |
+| --- | --- |
+| `type` | Is not a string |
+| `backslash` | Holds a backslash, which the URL parser reads as a slash |
+| `character` | Holds a space or a control character; a value with a space belongs in `params`, which encodes it |
+| `fragment` | Holds `#` |
+| `authority` | Starts with `//`, which names another host |
+| `dot-segment` | Has a `.` or `..` segment, in any spelling the parser resolves, such as `%2e` |
+| `start` | Neither starts with `/` nor is an absolute URL |
+| `outside` | Resolves to another scheme, host, or port, carries credentials, or leaves the base's path |
+
+A next-page link the server sent, an absolute URL under the base, is taken as it is. Another origin takes a client of its own.
+
+Two things stay outside these rules:
+
+- A redirect is fetch's to follow. Browsers that follow the current Fetch Standard drop `Authorization` when a redirect crosses origins, and every other header goes along, so pass `redirect: "error"` to a call whose custom secret header must never follow one.
+- A placeholder's value is encoded whole, so `../admin` goes out as `..%2Fadmin`, which the URL parser reads as one segment. A server or a proxy that decodes `%2F` before it routes the request sees a separator, so check values that come from users before they reach `params`.
+
+`baseUrl` is empty, a path from the root such as `/api`, or an absolute URL, without a query, a fragment, or credentials, and anything else throws when the client is made. A relative base resolves against the page when a request is built, so give a client in server rendering an absolute one.
 
 ## Over a message port
 

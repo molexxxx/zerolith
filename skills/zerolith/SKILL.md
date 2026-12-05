@@ -43,6 +43,7 @@ zerolith is a standalone frontend framework. A component is a function that runs
 | A page | a route in `src/routes.ts` and a component; links are anchors with `router.href("name", params)` |
 | A form that posts | `@zerolith/forms`: native forms with fetch, pending state, and field errors as RFC 9457 problems |
 | A typed backend call | `@zerolith/client`, generated from an OpenAPI document with `zerolith-client` |
+| A backend call without an OpenAPI document | `createHttpClient` from `@zerolith/client` |
 | Messages and formatting | `@zerolith/i18n` |
 | Focus trap, roving tabindex, announcements | `@zerolith/a11y` |
 | A value kept across reloads and tabs, undo and redo, a debounced or throttled signal, the selected row | `@zerolith/state` |
@@ -95,7 +96,7 @@ Read only the reference the task needs. Each is a guide from the docs, with test
 - [references/styles.md](references/styles.md): scoped styles with `css`, and stylesheet files imported with `?scoped`.
 - [references/routing.md](references/routing.md): the route table, links, loaders, head, base paths.
 - [references/forms.md](references/forms.md): enhanced native forms and field errors.
-- [references/client.md](references/client.md): the typed client generated from OpenAPI.
+- [references/client.md](references/client.md): the typed client generated from OpenAPI, and `createHttpClient` for a backend without one.
 - [references/server-rendering.md](references/server-rendering.md): rendering to HTML and hydration.
 - [references/elements.md](references/elements.md): custom elements for use inside other frameworks.
 - [references/i18n.md](references/i18n.md): locales, formatters, and compiled messages.

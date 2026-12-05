@@ -100,7 +100,7 @@ Everything below runs and is tested in this repository, and is published under `
 | Core | `zerolith` | Signals, `html` and `css` templates with keyed lists and conditions, scoped styles in a literal or a stylesheet imported with `?scoped`, rendering, hydration, server rendering, custom elements, JSX types, coded diagnostics |
 | Routing | `@zerolith/router` | A typed route table, plain anchors, route data, head tags, a base path, and server rendering with embedded route state |
 | Forms | `@zerolith/forms` | Native forms enhanced with fetch, pending state, Standard Schema validation, and field errors as RFC 9457 problem details |
-| Data | `@zerolith/client` | Types and a route table generated from OpenAPI 3.x, checked calls, problems for failures, and a MessagePort transport |
+| Data | `@zerolith/client` | Types and a route table generated from OpenAPI 3.x, checked calls, a plain client for a backend without one, problems for failures, and a MessagePort transport |
 | i18n | `@zerolith/i18n` | Locale negotiation, direction, formatters, and MessageFormat 2 catalogs compiled to typed per-locale modules |
 | Accessibility | `@zerolith/a11y` | Focus trap, roving tabindex, live announcer, focus origin, visually hidden text, and preference signals |
 | State | `@zerolith/state` | A signal kept in storage and across tabs, undo and redo, debounced and throttled signals, and a selector for rows |

@@ -122,6 +122,35 @@ export interface Client<A extends Contract<A>>
     request<K extends keyof A>(name: K, ...args: InputArgs<A[K]>): Request;
 }
 
+/** A path for a client from `createHttpClient`: one that starts with a single slash and follows `baseUrl`, such as `/notes/{id}`, or an absolute URL under `baseUrl`, such as a next-page link the server sent. */
+export type HttpPath = `/${string}` | `${string}://${string}`;
+
+/** What a request through `createHttpClient`'s client names besides its path. */
+export interface HttpInput
+{
+    /** The method, `get` when left out, in any case: a method token is sent uppercased, so `patch` sends PATCH, and fetch refuses CONNECT, TRACE, and TRACK. */
+    method?: Method;
+    /** Values for the `{name}` placeholders in the path before its query, each URI-encoded; a missing, empty, `.`, or `..` value throws a TypeError naming it. */
+    params?: Record<string, string | number | boolean>;
+    /** Query parameters, after any the path holds: an array repeats its key, an object goes as JSON, and undefined and null are left out. */
+    query?: Record<string, unknown>;
+    /** The body: a string, FormData, URLSearchParams, Blob, ArrayBuffer, typed array, DataView, or ReadableStream goes as it is, any other value as JSON, and undefined sends none. */
+    body?: unknown;
+}
+
+/** A client for a backend without an OpenAPI document; each method takes a path under the base URL, the input, and the call's options. */
+export interface HttpClient
+{
+    /** Sends a request and resolves with its body as `T`, which nothing checks: parsed JSON, text, a Blob, or undefined for an empty JSON or text body; a HEAD request resolves with undefined for a JSON or text type and an empty Blob of any other; rejects with a `ProblemError` for a status outside 2xx. */
+    call<T = unknown>(path: HttpPath, input?: HttpInput, options?: CallOptions): Promise<T>;
+    /** A resource over a request: sent again when the signals `input` reads change, and idle while it returns undefined. */
+    query<T = unknown>(path: HttpPath, input: () => HttpInput | undefined, options?: CallOptions): Resource<T>;
+    /** The `Request` a call would send, as the transport receives it, with the call's signal and no timeout; it throws for a path or an input the client refuses. */
+    request(path: HttpPath, input?: HttpInput, options?: CallOptions): Request;
+    /** Sends a request and resolves with the 2xx `Response` itself, unread, for its status, its headers, or a body to stream; rejects with a `ProblemError` otherwise. The timeout ends when the response arrives, and the call's signal still ends the body. */
+    send(path: HttpPath, input?: HttpInput, options?: CallOptions): Promise<Response>;
+}
+
 interface LooseInput
 {
     params?: Record<string, string | number | boolean>;
@@ -131,6 +160,12 @@ interface LooseInput
 
 /** The longest delay a timer holds; browsers and Node fire a longer one at once. */
 const LONGEST_TIMER = 2_147_483_647;
+
+/** A method token: RFC 9110, section 9.1, with tokens as section 5.6.2 defines them. */
+const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+
+/** A single-dot or double-dot URL path segment in every spelling the URL Standard resolves. */
+const DOT_SEGMENT = /^(?:\.|%2e){1,2}$/i;
 
 /** The fetch settings a call passes to its `Request` as they are. */
 const SETTINGS = ["cache", "credentials", "integrity", "keepalive", "mode", "priority", "redirect", "referrer", "referrerPolicy"] as const;
@@ -159,8 +194,8 @@ function kindOf(value: unknown): string
     return Object.prototype.toString.call(value).slice(8, -1);
 }
 
-/** The query string of `query`, from `?`, or nothing when it has no pair; a query that is a non-empty string, an iterable, or a `Date` throws a `TypeError` that names `route`, since its values would be lost, and any other value is read by its own keys, as `Object.entries` reads them. A value with no text form, as a function, a symbol, or an object whose `toJSON` returns nothing, throws a `TypeError` that names its key, where it would go as the text `undefined` or a function's source. */
-function searchOf(route: { method: Method; path: string }, query: unknown): string
+/** The query string of `query`, without its `?`, or the empty string when it has no pair; a query that is a non-empty string, an iterable, or a `Date` throws a `TypeError` that names the request by `label`, since its values would be lost, and any other value is read by its own keys, as `Object.entries` reads them. A value with no text form, as a function, a symbol, or an object whose `toJSON` returns nothing, throws a `TypeError` that names its key, where it would go as the text `undefined` or a function's source. */
+function searchOf(label: string, query: unknown): string
 {
     if (query === undefined || query === null)
     {
@@ -168,7 +203,7 @@ function searchOf(route: { method: Method; path: string }, query: unknown): stri
     }
     if (typeof query === "string" ? query !== "" : typeof query === "object" && (typeof (query as { [Symbol.iterator]?: unknown })[Symbol.iterator] === "function" || query instanceof Date))
     {
-        throw new TypeError(`zerolith/client: ${route.method.toUpperCase()} ${route.path} takes its query as an object of names and values, not ${kindOf(query)}`);
+        throw new TypeError(`zerolith/client: ${label} takes its query as an object of names and values, not ${kindOf(query)}`);
     }
     const search = new URLSearchParams();
     for (const [key, value] of Object.entries(query))
@@ -186,13 +221,12 @@ function searchOf(route: { method: Method; path: string }, query: unknown): stri
             const text = typeof item === "object" ? JSON.stringify(item) as string | undefined : typeof item === "function" || typeof item === "symbol" ? undefined : String(item);
             if (text === undefined)
             {
-                throw new TypeError(`zerolith/client: ${route.method.toUpperCase()} ${route.path} got a query value for "${key}" that has no text form, as a function, a symbol, or an object whose toJSON returns nothing; send a string, a number, a boolean, or a value JSON can hold`);
+                throw new TypeError(`zerolith/client: ${label} got a query value for "${key}" that has no text form, as a function, a symbol, or an object whose toJSON returns nothing; send a string, a number, a boolean, or a value JSON can hold`);
             }
             search.append(key, text);
         }
     }
-    const encoded = search.toString();
-    return encoded === "" ? "" : `?${encoded}`;
+    return search.toString();
 }
 
 /** Whether this platform keeps a `ReadableStream` body as a stream: one that cannot turns it into the text "[object ReadableStream]" and labels it `text/plain`, as the streaming-requests guide for Chrome describes, or refuses it. */
@@ -225,31 +259,39 @@ function lookup(target: object, key: PropertyKey): unknown
     return typeof value === "function" ? undefined : value;
 }
 
-function buildRequest(route: { method: Method; path: string }, input: LooseInput, options: CallOptions, client: ClientOptions, signal: AbortSignal | undefined): Request
+/** Fills each `{name}` in `template` with its URI-encoded value, read from `params` as `lookup` reads it; a missing value, and one that encodes to nothing, `.`, or `..`, which would move the request to another path, throw a `TypeError` naming the request by `label`. */
+function fill(label: string, template: string, params: object | null | undefined): string
 {
-    const path = route.path.replace(/\{([^{}]+)\}/g, (_match, name: string) =>
+    if (!template.includes("{"))
     {
-        const params: object | null | undefined = input.params;
+        return template;
+    }
+    return template.replace(/\{([^{}]+)\}/g, (_match, name: string) =>
+    {
         const value = params === undefined || params === null ? undefined : lookup(params, name);
         if (value === undefined || value === null)
         {
-            throw new TypeError(`zerolith/client: ${route.method.toUpperCase()} ${route.path} needs the path parameter "${name}"`);
+            throw new TypeError(`zerolith/client: ${label} needs the path parameter "${name}"`);
         }
         const segment = encodeURIComponent(String(value));
         if (segment === "" || segment === "." || segment === "..")
         {
-            throw new TypeError(`zerolith/client: ${route.method.toUpperCase()} ${route.path} got "${segment}" for the path parameter "${name}", which would move the request to another path`);
+            throw new TypeError(`zerolith/client: ${label} got "${segment}" for the path parameter "${name}", which would move the request to another path`);
         }
         return segment;
     });
-    const base = (client.baseUrl ?? "").replace(/\/$/, "");
+}
+
+/** The `Request` for a method, a URL, and a body: the client's headers under the call's, `accept` asking for JSON or a problem unless a header sets it, the body as the body rules send it, the call's fetch settings, and `signal`. A body the platform cannot send as given throws a `TypeError` naming the request by `label`. */
+function assemble(label: string, method: string, url: string, body: unknown, options: CallOptions, client: ClientOptions, signal: AbortSignal | undefined): Request
+{
     const headers = new Headers(typeof client.headers === "function" ? client.headers() : client.headers);
     new Headers(options.headers).forEach((value, key) => headers.set(key, value));
     if (!headers.has("accept"))
     {
         headers.set("accept", `application/json, ${PROBLEM_MEDIA_TYPE}`);
     }
-    const init: RequestInit = { method: route.method.toUpperCase(), headers };
+    const init: RequestInit = { method, headers };
     if (signal !== undefined)
     {
         init.signal = signal;
@@ -261,31 +303,31 @@ function buildRequest(route: { method: Method; path: string }, input: LooseInput
             (init as Record<string, unknown>)[setting] = options[setting];
         }
     }
-    if (input.body !== undefined)
+    if (body !== undefined)
     {
-        if (isRawBody(input.body))
+        if (isRawBody(body))
         {
-            init.body = input.body;
-            const ownType = input.body instanceof URLSearchParams || (input.body instanceof Blob && input.body.type !== "");
-            if (input.body instanceof FormData || (ownType && !new Headers(options.headers).has("content-type")))
+            init.body = body;
+            const ownType = body instanceof URLSearchParams || (body instanceof Blob && body.type !== "");
+            if (body instanceof FormData || (ownType && !new Headers(options.headers).has("content-type")))
             {
                 headers.delete("content-type");
             }
-            if (input.body instanceof ReadableStream)
+            if (body instanceof ReadableStream)
             {
                 if (!streamsBodies())
                 {
-                    throw new TypeError(`zerolith/client: ${route.method.toUpperCase()} ${route.path} has a ReadableStream body, which this platform cannot send as a stream; send a Blob or an ArrayBuffer`);
+                    throw new TypeError(`zerolith/client: ${label} has a ReadableStream body, which this platform cannot send as a stream; send a Blob or an ArrayBuffer`);
                 }
                 (init as RequestInit & { duplex: "half" }).duplex = "half";
             }
         }
         else
         {
-            const text = JSON.stringify(input.body) as string | undefined;
+            const text = JSON.stringify(body) as string | undefined;
             if (text === undefined)
             {
-                throw new TypeError(`zerolith/client: the body of ${route.method.toUpperCase()} ${route.path} does not serialize as JSON, as a function or a symbol does not; send a value JSON can hold`);
+                throw new TypeError(`zerolith/client: the body of ${label} does not serialize as JSON, as a function or a symbol does not; send a value JSON can hold`);
             }
             init.body = text;
             if (!headers.has("content-type"))
@@ -294,7 +336,7 @@ function buildRequest(route: { method: Method; path: string }, input: LooseInput
             }
         }
     }
-    return new Request(`${base}${path}${searchOf(route, input.query)}`, init);
+    return new Request(url, init);
 }
 
 /** A successful response's body: JSON parsed, or `undefined` when it is empty or holds only the whitespace JSON allows; text for `text/*` or no type, or `undefined` when it is empty; a `Blob` for any other type, such as an image; and `undefined` for a 204 or a 205. A HEAD response is read without its body, since RFC 9110, section 9.3.2, gives it none: `undefined` for JSON or text, and an empty `Blob` of its type, as a GET's would carry it, otherwise. A stand-in for a `Response` with `json()` and no `text()` is read with `json()`. */
@@ -411,12 +453,9 @@ function standard(body: Problem, status: number): Problem
     return problem as Problem;
 }
 
-async function settle(response: Response, method: string): Promise<unknown>
+/** The `ProblemError` for a response outside 2xx: the problem it carries, read from its JSON body, or one built from the status line. */
+async function failure(response: Response, method: string): Promise<ProblemError>
 {
-    if (response.ok)
-    {
-        return readBody(response, method);
-    }
     let problem: Problem | undefined;
     let body: unknown;
     if (method === "HEAD")
@@ -431,7 +470,97 @@ async function settle(response: Response, method: string): Promise<unknown>
             problem = standard(body, response.status);
         }
     }
-    throw new ProblemError(problem ?? { status: response.status, title: response.statusText === "" ? `HTTP ${response.status}` : response.statusText }, response, body);
+    return new ProblemError(problem ?? { status: response.status, title: response.statusText === "" ? `HTTP ${response.status}` : response.statusText }, response, body);
+}
+
+/** What `call` and `query` make of a response: its body, or a `ProblemError` outside 2xx. */
+async function settle(response: Response, method: string): Promise<unknown>
+{
+    if (response.ok)
+    {
+        return readBody(response, method);
+    }
+    throw await failure(response, method);
+}
+
+/** What `send` makes of a response: the response itself, unread, or a `ProblemError` outside 2xx. */
+async function accepted(response: Response, method: string): Promise<Response>
+{
+    if (response.ok)
+    {
+        return response;
+    }
+    throw await failure(response, method);
+}
+
+/**
+ * Sends the request `build` makes and settles with what `read` makes of the
+ * response. Without a timeout the request carries the caller's signal and
+ * the transport decides what an abort does, as in 1.0. With one, the call
+ * rejects the moment the timer or the caller's signal fires, with its
+ * reason, whatever the transport does; it rejects before it aborts, so the
+ * reason is this one even where fetch rejects with an `AbortError` of its
+ * own, and a response that arrives after is released unread. `streamed`
+ * keeps the caller's signal tied to a response `send` hands over unread.
+ */
+async function exchange<T>(transport: Transport, call: CallOptions, fallback: number | undefined, build: (signal: AbortSignal | undefined) => Request, read: (response: Response, method: string) => Promise<T>, streamed: boolean): Promise<T>
+{
+    const ms = limitOf(call.timeout, fallback);
+    const caller = call.signal;
+    if (ms === undefined)
+    {
+        const request = build(caller);
+        return read(await transport(request), request.method);
+    }
+    const own = new AbortController();
+    const joined = caller !== undefined && streamed && typeof AbortSignal.any === "function" ? AbortSignal.any([caller, own.signal]) : undefined;
+    const request = build(joined ?? own.signal);
+    if (caller?.aborted === true)
+    {
+        throw reasonOf(caller);
+    }
+    let stop!: (reason: unknown) => void;
+    const stopped = new Promise<never>((_resolve, reject) =>
+    {
+        stop = (reason: unknown): void =>
+        {
+            reject(reason);
+            own.abort(reason);
+        };
+    });
+    const follow = (): void =>
+    {
+        if (caller !== undefined)
+        {
+            stop(reasonOf(caller));
+        }
+    };
+    caller?.addEventListener("abort", follow, { once: true });
+    const timer = setTimeout(() => stop(new ZerolithError(diagnostic("request_timed_out", "error", { method: request.method, ms }))), ms);
+    const answered = transport(request).then((response) =>
+    {
+        if (own.signal.aborted)
+        {
+            release(response);
+            return stopped;
+        }
+        return read(response, request.method);
+    });
+    let kept = false;
+    try
+    {
+        const result = await Promise.race([stopped, answered]);
+        kept = streamed && caller !== undefined && joined === undefined;
+        return result;
+    }
+    finally
+    {
+        clearTimeout(timer);
+        if (!kept)
+        {
+            caller?.removeEventListener("abort", follow);
+        }
+    }
 }
 
 /**
@@ -449,60 +578,15 @@ export function createClient<A extends Contract<A>>(routes: RouteTable<A>, optio
         {
             throw new TypeError(`zerolith/client: unknown operation "${String(name)}"`);
         }
-        return buildRequest(route, input ?? {}, callOptions ?? {}, options, signal);
+        const method = route.method.toUpperCase();
+        const label = `${method} ${route.path}`;
+        const path = fill(label, route.path, input?.params);
+        const search = searchOf(label, input?.query);
+        const url = `${(options.baseUrl ?? "").replace(/\/$/, "")}${path}${search === "" ? "" : `?${search}`}`;
+        return assemble(label, method, url, input?.body, callOptions ?? {}, options, signal);
     };
-    const call = async (name: keyof A, input: LooseInput | undefined, callOptions: CallOptions = {}): Promise<unknown> =>
-    {
-        const ms = limitOf(callOptions.timeout, options.timeout);
-        if (ms === undefined)
-        {
-            const sent = request(name, input, callOptions);
-            return settle(await transport(sent), sent.method);
-        }
-        const own = new AbortController();
-        const sent = request(name, input, callOptions, own.signal);
-        const caller = callOptions.signal;
-        if (caller?.aborted === true)
-        {
-            throw reasonOf(caller);
-        }
-        let stop!: (reason: unknown) => void;
-        const stopped = new Promise<never>((_resolve, reject) =>
-        {
-            stop = (reason: unknown): void =>
-            {
-                reject(reason);
-                own.abort(reason);
-            };
-        });
-        const follow = (): void =>
-        {
-            if (caller !== undefined)
-            {
-                stop(reasonOf(caller));
-            }
-        };
-        caller?.addEventListener("abort", follow, { once: true });
-        const timer = setTimeout(() => stop(new ZerolithError(diagnostic("request_timed_out", "error", { method: sent.method, ms }))), ms);
-        const read = transport(sent).then((response) =>
-        {
-            if (own.signal.aborted)
-            {
-                release(response);
-                return stopped;
-            }
-            return settle(response, sent.method);
-        });
-        try
-        {
-            return await Promise.race([stopped, read]);
-        }
-        finally
-        {
-            clearTimeout(timer);
-            caller?.removeEventListener("abort", follow);
-        }
-    };
+    const call = (name: keyof A, input: LooseInput | undefined, callOptions: CallOptions = {}): Promise<unknown> =>
+        exchange(transport, callOptions, options.timeout, (signal) => request(name, input, callOptions, signal), settle, false);
     return {
         call<K extends keyof A>(name: K, ...args: InputArgs<A[K]>): Promise<Output<A[K]>>
         {
@@ -518,6 +602,234 @@ export function createClient<A extends Contract<A>>(routes: RouteTable<A>, optio
         request<K extends keyof A>(name: K, ...args: InputArgs<A[K]>): Request
         {
             return request(name, args[0] as LooseInput | undefined, args[1]);
+        }
+    };
+}
+
+/** A plain client's base as checked: the value it came from, the string paths are joined to, and the parsed root of an absolute one. */
+interface Base
+{
+    readonly source: string;
+    readonly base: string;
+    readonly root: URL | undefined;
+}
+
+/** The `request_path_invalid` error for a reason; it names the rule and never the path, which can carry an identifier or a token. */
+function refused(reason: string): ZerolithError
+{
+    return new ZerolithError(diagnostic("request_path_invalid", "error", { reason }));
+}
+
+/** Why the plain client does not send a filled path, by the rules the URL parser cannot read as written, or undefined when none applies; `start` and `outside` need the parse and are checked after it. */
+function refusal(path: string): string | undefined
+{
+    for (let index = 0; index < path.length; index++)
+    {
+        const code = path.charCodeAt(index);
+        if (code === 0x5c)
+        {
+            return "backslash";
+        }
+        if (code <= 0x20 || code === 0x7f)
+        {
+            return "character";
+        }
+        if (code === 0x23)
+        {
+            return "fragment";
+        }
+    }
+    if (path.startsWith("//"))
+    {
+        return "authority";
+    }
+    const end = path.indexOf("?");
+    const route = end === -1 ? path : path.slice(0, end);
+    if ((route.includes(".") || route.includes("%")) && route.split("/").some((segment) => DOT_SEGMENT.test(segment)))
+    {
+        return "dot-segment";
+    }
+    return undefined;
+}
+
+/** Checks `baseUrl` as the plain client takes it: empty, a path from the root such as `/api`, or an absolute URL without a query, a fragment, or credentials; one trailing slash is dropped. */
+function checkBase(baseUrl: unknown): Base
+{
+    const source = baseUrl ?? "";
+    if (typeof source !== "string")
+    {
+        throw new TypeError(`zerolith/client: baseUrl must be a string, not ${kindOf(source)}`);
+    }
+    const invalid = (): TypeError => new TypeError(`zerolith/client: baseUrl must be empty, a path from the root such as /api, or an absolute URL such as https://api.example/v1, without a query or a fragment; got "${source}"`);
+    const base = source.endsWith("/") ? source.slice(0, -1) : source;
+    if (source.includes("?") || refusal(base) !== undefined)
+    {
+        throw invalid();
+    }
+    if (base === "" || base.startsWith("/"))
+    {
+        return { source, base, root: undefined };
+    }
+    let root: URL;
+    try
+    {
+        root = new URL(`${base}/`);
+    }
+    catch
+    {
+        throw invalid();
+    }
+    if (root.username !== "" || root.password !== "")
+    {
+        throw invalid();
+    }
+    return { source, base, root };
+}
+
+/** The URL a base resolves to: an absolute base's own, or a relative one's against the page or the worker, as fetch resolves a request; with no page, as in server rendering, a TypeError that asks for an absolute base. */
+function rootOf(checked: Base): URL
+{
+    if (checked.root !== undefined)
+    {
+        return checked.root;
+    }
+    try
+    {
+        return new URL(new Request(`${checked.base}/`).url);
+    }
+    catch
+    {
+        throw new TypeError(`zerolith/client: the baseUrl "${checked.source}" is relative, and there is no page to resolve it against, as in server rendering; give the client an absolute baseUrl, such as the backend's own address`);
+    }
+}
+
+/** The URL of a plain client's request: the path with its placeholders filled before its query, checked, joined to the base or read as an absolute URL under it, and `query` after any query it holds. */
+function locate(label: string, path: string, input: HttpInput, checked: Base): string
+{
+    const cut = path.indexOf("?");
+    const filled = cut === -1 ? fill(label, path, input.params) : fill(label, path.slice(0, cut), input.params) + path.slice(cut);
+    const reason = refusal(filled);
+    if (reason !== undefined)
+    {
+        throw refused(reason);
+    }
+    const root = rootOf(checked);
+    let target: URL;
+    if (filled.startsWith("/"))
+    {
+        target = new URL(checked.base + filled, root);
+    }
+    else
+    {
+        try
+        {
+            target = new URL(filled);
+        }
+        catch
+        {
+            throw refused("start");
+        }
+    }
+    if (target.protocol !== root.protocol || target.host !== root.host || target.username !== "" || target.password !== "" || !`${target.pathname}/`.startsWith(root.pathname))
+    {
+        throw refused("outside");
+    }
+    const search = searchOf(label, input.query);
+    if (search !== "")
+    {
+        const existing = target.search.slice(1);
+        target.search = existing === "" ? search : existing.endsWith("&") ? existing + search : `${existing}&${search}`;
+    }
+    return target.href;
+}
+
+/** The input of a plain client's request, refused with a TypeError unless it is an object of `method`, `params`, `query`, and `body`, so data meant for the body cannot be sent as an empty GET. */
+function inputOf(shown: string, input: unknown): HttpInput
+{
+    if (input === undefined)
+    {
+        return {};
+    }
+    if (kindOf(input) !== "Object")
+    {
+        throw new TypeError(`zerolith/client: the input of a request to ${shown} is an object of method, params, query, and body, not ${kindOf(input)}`);
+    }
+    for (const key of Object.keys(input as object))
+    {
+        if (key !== "method" && key !== "params" && key !== "query" && key !== "body")
+        {
+            throw new TypeError(`zerolith/client: the input of a request to ${shown} has "${key}", which is not method, params, query, or body; data goes in body or query, and signal, headers, timeout, and fetch's settings go in the options after the input`);
+        }
+    }
+    return input as HttpInput;
+}
+
+/** The method a plain client sends: GET when none is given, a method token uppercased, and any other string as it is, for the Request to refuse. */
+function methodOf(method: unknown): string
+{
+    if (method === undefined)
+    {
+        return "GET";
+    }
+    if (typeof method !== "string")
+    {
+        throw new TypeError(`zerolith/client: a method is a string, such as "post", not ${kindOf(method)}`);
+    }
+    return TOKEN.test(method) ? method.toUpperCase() : method;
+}
+
+/**
+ * Creates a client for a backend without an OpenAPI document. A request
+ * names its path under `baseUrl`, whose `{name}` placeholders are filled
+ * from `params`, and a path that could leave `baseUrl` fails with
+ * `request_path_invalid`, so every URL the client builds stays under the
+ * base. A redirect is fetch's to follow, with every header but
+ * `Authorization` when it crosses origins; `redirect: "error"` keeps a
+ * secret header from following one. Bodies, responses, problems, timeouts,
+ * and the transport work as they do for `createClient`.
+ */
+export function createHttpClient(options: ClientOptions = {}): HttpClient
+{
+    const transport: Transport = options.transport ?? ((request) => fetch(request));
+    let checked = checkBase(options.baseUrl);
+    const build = (path: unknown, input: unknown, callOptions: CallOptions, signal: AbortSignal | undefined): Request =>
+    {
+        if (typeof path !== "string")
+        {
+            throw refused("type");
+        }
+        if ((options.baseUrl ?? "") !== checked.source)
+        {
+            checked = checkBase(options.baseUrl);
+        }
+        const cut = path.indexOf("?");
+        const shown = cut === -1 ? path : path.slice(0, cut);
+        const loose = inputOf(shown, input);
+        const method = methodOf(loose.method);
+        const label = `${method} ${shown}`;
+        return assemble(label, method, locate(label, path, loose, checked), loose.body, callOptions, options, signal);
+    };
+    const call = <T>(path: HttpPath, input: HttpInput | undefined, callOptions: CallOptions): Promise<T> =>
+        exchange(transport, callOptions, options.timeout, (signal) => build(path, input, callOptions, signal), settle, false) as Promise<T>;
+    return {
+        call<T = unknown>(path: HttpPath, input?: HttpInput, callOptions: CallOptions = {}): Promise<T>
+        {
+            return call<T>(path, input, callOptions);
+        },
+        query<T = unknown>(path: HttpPath, input: () => HttpInput | undefined, callOptions: CallOptions = {}): Resource<T>
+        {
+            return resource<HttpInput, T>({
+                params: input,
+                loader: ({ params, abort }) => withSignals(abort, callOptions.signal, (signal) => call<T>(path, params, { ...callOptions, signal }))
+            });
+        },
+        request(path: HttpPath, input?: HttpInput, callOptions: CallOptions = {}): Request
+        {
+            return build(path, input, callOptions, callOptions.signal);
+        },
+        send(path: HttpPath, input?: HttpInput, callOptions: CallOptions = {}): Promise<Response>
+        {
+            return exchange(transport, callOptions, options.timeout, (signal) => build(path, input, callOptions, signal), accepted, true);
         }
     };
 }

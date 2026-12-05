@@ -67,7 +67,7 @@ Each code has a page at `https://zerolith.dev/e/<code>/` with its cause and its 
 | Mounting and hydration | `mount_target_missing`, `mount_component_uncalled`, `hydration_mismatch` |
 | Accessibility | `image_without_alt`, `button_without_name`, `frame_without_title` |
 | Async data | `resource_timed_out` |
-| HTTP client | `request_timed_out` |
+| HTTP client | `request_path_invalid`, `request_timed_out` |
 | Routing | `route_name_unknown`, `route_path_invalid` |
 | State | `state_storage_unreadable`, `state_storage_unavailable`, `state_value_not_json`, `state_key_duplicate`, `state_store_assigned`, `state_store_path_missing` |
 | Browser | `in_view_options_invalid` |

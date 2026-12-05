@@ -2,9 +2,9 @@
 import { readFile } from "node:fs/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Problem, signal } from "zerolith";
-import { ProblemError, createClient } from "@zerolith/client";
+import { ProblemError, createClient, createHttpClient } from "@zerolith/client";
 import { type OpenApiDocument, generateClient } from "@zerolith/client/generate";
-import { type Api, type Note, routes } from "../fixtures/notes.api.ts";
+import { type Api, type Note, type NotePage, routes } from "../fixtures/notes.api.ts";
 
 const notes: Note[] = [
     { id: "1", title: "Routing", tags: ["guide"], visibility: "public" },
@@ -95,5 +95,42 @@ describe("client guide", () =>
         await vi.waitFor(() => expect(results.get()?.items.map((item) => item.title)).toEqual(["Routing"]));
         search.set("form");
         await vi.waitFor(() => expect(results.get()?.items.map((item) => item.title)).toEqual(["Forms"]));
+    });
+
+    it("calls a backend without a contract", async () =>
+    {
+        vi.stubGlobal("fetch", (request: Request) => Promise.resolve(server(request)));
+        // #region http
+        const http = createHttpClient({
+            baseUrl: "https://notes.example",
+            timeout: 10_000
+        });
+
+        const note = await http.call<Note>("/notes/{id}", { params: { id: "1" } });
+        const page = await http.call<NotePage>("/notes", {
+            query: { q: "rout", limit: 10 }
+        });
+        // #endregion http
+        expect(note).toMatchObject({ id: "1", title: "Routing" });
+        expect(page.items.map((item) => item.id)).toEqual(["1"]);
+
+        // #region http-send
+        const response = await http.send("/notes/{id}", { params: { id: "1" } });
+        const type = response.headers.get("content-type");    // "application/json"
+        // #endregion http-send
+        expect(type).toContain("application/json");
+        expect(response.bodyUsed).toBe(false);
+        const refused: unknown = (() =>
+        {
+            try
+            {
+                return http.request("//elsewhere.example/notes");
+            }
+            catch (error)
+            {
+                return error;
+            }
+        })();
+        expect(refused).toMatchObject({ diagnostic: { code: "request_path_invalid", args: { reason: "authority" } } });
     });
 });

@@ -1,6 +1,6 @@
 # @zerolith/client
 
-A typed HTTP client over a neutral contract. `zerolith-client` reads an OpenAPI 3.x document and writes one TypeScript module: a type per component schema, an `Api` interface with one entry per operation, and the `routes` table the client runs on. `createClient` takes that table and checks every call against it: the operation name, its path and query parameters, its body, and what it resolves to.
+A typed HTTP client over a neutral contract. `zerolith-client` reads an OpenAPI 3.x document and writes one TypeScript module: a type per component schema, an `Api` interface with one entry per operation, and the `routes` table the client runs on. `createClient` takes that table and checks every call against it: the operation name, its path and query parameters, its body, and what it resolves to. A backend that publishes no OpenAPI document gets `createHttpClient`, which calls paths under a base URL it never leaves, with the same headers, bodies, problems, and timeouts.
 
 ```
 npx zerolith-client openapi.json --out src/api.ts

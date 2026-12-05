@@ -7,6 +7,7 @@ Every package in this repository is released together and carries the same versi
 ### Added
 
 - `@zerolith/client`: a `timeout` for the client and for each call. Past it, the request's signal aborts and the call rejects with the new diagnostic code `request_timed_out`, under any transport, and a caller's abort during such a call rejects it at once with the signal's reason; a call's `timeout` of 0 turns the client's off. Each call also takes fetch's settings, `cache`, `credentials`, `integrity`, `keepalive`, `mode`, `priority`, `redirect`, `referrer`, and `referrerPolicy`, which go to its `Request`. A call without a timeout is sent as before.
+- `@zerolith/client`: `createHttpClient`, a client for a backend without an OpenAPI document. A call names a path under the base URL, such as `/notes/{id}` with its `params`, or an absolute URL under it, and an input of `method`, `params`, `query`, and `body`; `call` resolves with the body, `send` with the response unread, `request` builds the `Request`, and `query` is a resource over a request. It shares the typed client's options, headers, bodies, problems, and timeouts, and refuses a path that could take the request and its headers away from the base with the new diagnostic code `request_path_invalid`.
 
 ### Changed
 
