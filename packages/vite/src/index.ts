@@ -314,7 +314,7 @@ export function zerolith(options: ZerolithPluginOptions = {}): Plugin[]
             },
             transform: {
                 filter: { id: { include: DEFAULT_INCLUDE } },
-                handler(code, id)
+                handler(code, id, meta)
                 {
                     if (id.startsWith("\0") || !code.includes("zerolith"))
                     {
@@ -322,7 +322,7 @@ export function zerolith(options: ZerolithPluginOptions = {}): Plugin[]
                     }
                     try
                     {
-                        return prepareModule(code, id, parseFor(id), scan);
+                        return prepareModule(code, id, parseFor(id), scan, meta?.ssr === true);
                     }
                     catch (error)
                     {

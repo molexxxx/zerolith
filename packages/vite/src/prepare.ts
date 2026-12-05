@@ -144,8 +144,13 @@ function newlines(text: string): string
  * Prepares one module. Returns null when the module imports no `html` from
  * zerolith, and throws a `PrepareError` when `html` is declared or used
  * other than as a template tag, since the bundle will carry no scanner.
+ * Each literal's strings are emptied, since the runtime builds a prepared
+ * template from its markup and the stand-in that replaces the scanner
+ * reports a template whose registration it misses. With `server`, for a
+ * server build, they stay: zerolith can stay outside a server bundle with
+ * its scanner, which scans such a template from its strings.
  */
-export function prepareModule(code: string, id: string, parse: ModuleParser, scan: TemplateScanner): PrepareOutput | null
+export function prepareModule(code: string, id: string, parse: ModuleParser, scan: TemplateScanner, server: boolean = false): PrepareOutput | null
 {
     const parsed = parse(id, code);
     if (parsed.errors.length > 0)
@@ -331,7 +336,7 @@ export function prepareModule(code: string, id: string, parse: ModuleParser, sca
         }
         const name = `${TEMPLATE_BINDING}${index}`;
         const table = parts.map((part) => [part.kind, part.name, part.strings]);
-        hoisted += `const ${name} = /*#__PURE__*/${PREPARED_BINDING}(${JSON.stringify(strings)}, ${JSON.stringify(markup)}, ${JSON.stringify(table)});`;
+        hoisted += `const ${name} = /*#__PURE__*/${PREPARED_BINDING}(${JSON.stringify(server ? strings : strings.map(() => ""))}, ${JSON.stringify(markup)}, ${JSON.stringify(table)});`;
         const tag = code.slice(template.tag.start, template.tag.end);
         const { expressions } = template.quasi;
         const first = expressions[0];

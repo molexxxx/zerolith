@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Diagnostic, type HydrateResult, type Renderable, type Signal, boundary, computed, context, each, effect, html, hydrate, onDiagnostic, onDispose, signal, unsafeHtml, when } from "zerolith";
+import { prepared, scan } from "zerolith/internal";
 import { renderToString } from "zerolith/ssr";
 import { withoutComments } from "./markup.js";
 
@@ -48,6 +49,23 @@ afterEach(() =>
     result = undefined;
     host?.remove();
     host = undefined;
+});
+
+describe("a template whose strings a build emptied", () =>
+{
+    it("server-renders and hydrates from its markup alone", () =>
+    {
+        const { markup, parts } = scan(["<p class=\"", "\">", "</p>"]);
+        const tag = prepared(["", "", ""], markup, parts.map((part) => [part.kind, part.name, part.strings]));
+        const text = signal("first");
+        const el = serverThenClient(() => html(tag, "note", text));
+        const paragraph = el.querySelector("p");
+        expect(paragraph?.className).toBe("note");
+        expect(paragraph?.textContent).toBe("first");
+        text.set("second");
+        expect(el.querySelector("p")).toBe(paragraph);
+        expect(paragraph?.textContent).toBe("second");
+    });
 });
 
 describe("hydrate", () =>

@@ -6,7 +6,7 @@ Every export of `@zerolith/vite` with its signature, generated from the source b
 function lintModule(code: string, id: string, parse: ModuleParser): Finding[]
 function lowerJsx(code: string, id: string, parse: ModuleParser): JsxOutput | null
 function position(code: string, offset: number): { line: number; column: number }
-function prepareModule(code: string, id: string, parse: ModuleParser, scan: TemplateScanner): PrepareOutput | null
+function prepareModule(code: string, id: string, parse: ModuleParser, scan: TemplateScanner, server?: boolean): PrepareOutput | null
 function splitImports(code: string, id: string, parse: ModuleParser): SplitImport[]
 function transformModule(code: string, id: string, parse: ModuleParser): TransformOutput | null
 function zerolith(options?: ZerolithPluginOptions): Plugin[]

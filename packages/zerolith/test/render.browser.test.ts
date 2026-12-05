@@ -155,6 +155,18 @@ describe("html and render", () =>
         scannedRoot.dispose();
     });
 
+    it("renders and updates a template whose strings a build emptied, from its markup alone", () =>
+    {
+        const { markup, parts } = scan(["<p class=\"", "\">", "</p>"]);
+        const tag = prepared(["", "", ""], markup, parts.map((part) => [part.kind, part.name, part.strings]));
+        const text = signal("first");
+        const el = mount(html(tag, "note", text));
+        expect(el.querySelector("p")?.className).toBe("note");
+        expect(el.querySelector("p")?.textContent).toBe("first");
+        text.set("second");
+        expect(el.querySelector("p")?.textContent).toBe("second");
+    });
+
     it("renders text, numbers, nested templates, nodes, and iterables", () =>
     {
         const strong = document.createElement("strong");

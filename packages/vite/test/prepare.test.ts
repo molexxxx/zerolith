@@ -1,7 +1,7 @@
 import { parseSync } from "vite";
 import { describe, expect, it } from "vitest";
 import { scan } from "zerolith/internal";
-import { type ModuleParser, PrepareError, prepareModule } from "@zerolith/vite";
+import { type ModuleParser, PrepareError, prepareModule, zerolith } from "@zerolith/vite";
 
 const parse: ModuleParser = (filename, code) => parseSync(filename, code, { sourceType: "module", lang: filename.endsWith(".ts") ? "ts" : "js" });
 
@@ -50,8 +50,14 @@ describe("prepareModule", () =>
     {
         const out = prepare("import { html } from \"zerolith\";\nexport const view = (cls, name) => html`<p class=\"${cls}\">${name}</p>`;\n");
         expect(out).toMatch(/^import \{ prepared as __zl_prepared \} from "zerolith\/internal";import \{ html \} from "zerolith";\n/);
-        expect(out).toContain("const __zl_t0 = /*#__PURE__*/__zl_prepared([\"<p class=\\\"\",\"\\\">\",\"</p>\"], \"<p zl$0><!--zl$--></p>\", [[1,\"class\",[\"\",\"\"]],[0,\"\",[]]]);");
+        expect(out).toContain("const __zl_t0 = /*#__PURE__*/__zl_prepared([\"\",\"\",\"\"], \"<p zl$0><!--zl$--></p>\", [[1,\"class\",[\"\",\"\"]],[0,\"\",[]]]);");
         expect(out).toContain("export const view = (cls, name) => html(__zl_t0, cls, name);");
+    });
+
+    it("keeps the literal's strings for a server build, whose zerolith can keep its scanner", () =>
+    {
+        const out = prepareModule("import { html } from \"zerolith\";\nexport const view = (cls, name) => html`<p class=\"${cls}\">${name}</p>`;\n", "/src/app.js", parse, scan, true)?.code ?? "";
+        expect(out).toContain("const __zl_t0 = /*#__PURE__*/__zl_prepared([\"<p class=\\\"\",\"\\\">\",\"</p>\"], \"<p zl$0><!--zl$--></p>\", ");
     });
 
     it("keeps the line count and lowers nested templates", () =>
@@ -59,8 +65,8 @@ describe("prepareModule", () =>
         const code = "import { html } from \"zerolith\";\n\nexport const list = (items) => html`\n    <ul>\n        ${items.map((item) => html`<li>${item}</li>`)}\n    </ul>\n`;\n";
         const out = prepare(code);
         expect(out?.split("\n").length).toBe(code.split("\n").length);
-        expect(out).toContain("const __zl_t0 = /*#__PURE__*/__zl_prepared([\"\\n    <ul>\\n        \",\"\\n    </ul>\\n\"], \"\\n    <ul>\\n        <!--zl$-->\\n    </ul>\\n\", [[0,\"\",[]]]);");
-        expect(out).toContain("const __zl_t1 = /*#__PURE__*/__zl_prepared([\"<li>\",\"</li>\"], \"<li><!--zl$--></li>\", [[0,\"\",[]]]);");
+        expect(out).toContain("const __zl_t0 = /*#__PURE__*/__zl_prepared([\"\",\"\"], \"\\n    <ul>\\n        <!--zl$-->\\n    </ul>\\n\", [[0,\"\",[]]]);");
+        expect(out).toContain("const __zl_t1 = /*#__PURE__*/__zl_prepared([\"\",\"\"], \"<li><!--zl$--></li>\", [[0,\"\",[]]]);");
         expect(out).toContain("html(__zl_t0,\n\n items.map((item) => html(__zl_t1, item))\n\n)");
     });
 
@@ -77,7 +83,7 @@ describe("prepareModule", () =>
     it("hoists before the first statement so top-level renders see the templates", () =>
     {
         const out = prepare("import { html, render } from \"zerolith\";\nrender(html`<p></p>`, \"#app\");\n");
-        expect(out?.split("\n")[1]).toBe("const __zl_t0 = /*#__PURE__*/__zl_prepared([\"<p></p>\"], \"<p></p>\", []);const __zl_v0 = /*#__PURE__*/html(__zl_t0);render((__zl_v0), \"#app\");");
+        expect(out?.split("\n")[1]).toBe("const __zl_t0 = /*#__PURE__*/__zl_prepared([\"\"], \"<p></p>\", []);const __zl_v0 = /*#__PURE__*/html(__zl_t0);render((__zl_v0), \"#app\");");
     });
 
     it("creates a template with no bindings once, at module scope, keeping the line count", () =>
@@ -149,5 +155,30 @@ describe("the shared fixture", () =>
     it("refuses a lone surrogate, which the Rust pass cannot carry, with its own reason", () =>
     {
         expect(() => prepare("import { html } from \"zerolith\";\nexport const v = html`\\uD800`;\n")).toThrow(/holds a lone surrogate/);
+    });
+});
+
+describe("the plugin's prepare pass", () =>
+{
+    type Handler = (code: string, id: string, meta?: { ssr?: boolean }) => { code: string } | null;
+    const handler = (): Handler =>
+    {
+        const plugin = zerolith().find((candidate) => candidate.name === "zerolith:prepare");
+        if (plugin === undefined)
+        {
+            throw new Error("the plugin has no prepare pass");
+        }
+        return (plugin.transform as { handler: Handler }).handler;
+    };
+    const source = "import { html } from \"zerolith\";\nexport const view = (name) => html`<p>${name}</p>`;\n";
+
+    it("empties a template's strings in a build for the browser, where the stand-in replaces the scanner", () =>
+    {
+        expect(handler()(source, "/src/app.js")?.code).toContain("__zl_prepared([\"\",\"\"], ");
+    });
+
+    it("keeps a template's strings in a server build", () =>
+    {
+        expect(handler()(source, "/src/app.js", { ssr: true })?.code).toContain("__zl_prepared([\"<p>\",\"</p>\"], ");
     });
 });

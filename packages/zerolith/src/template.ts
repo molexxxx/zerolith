@@ -85,7 +85,10 @@ const templates: WeakMap<readonly string[], Prepared> = new WeakMap();
  * runtime binds the template without scanning it, and returns the strings
  * for use as the tag's first argument:
  * `html(prepared(strings, markup, parts), ...values)`. The prepare pass in
- * `@zerolith/vite` emits these calls from what `scan` produced.
+ * `@zerolith/vite` emits these calls from what `scan` produced; a build for
+ * the browser empties each string, since the runtime keys the template by
+ * the array and builds it from `markup`, so the page carries the template's
+ * text once.
  */
 export function prepared(strings: readonly string[], markup: string, parts: readonly PreparedPart[]): TemplateStringsArray
 {

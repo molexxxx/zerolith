@@ -158,7 +158,7 @@ describe("the prepare pass", () =>
     it("prepares every template and drops the scanner", { timeout: 60000 }, async () =>
     {
         const code = await built(productionEntry, "production");
-        expect(code).toContain("[\"<p>built</p>\"], \"<p>built</p>\", []");
+        expect(code).toContain("[\"\"], \"<p>built</p>\", []");
         expect(code).not.toContain("html`<p>built</p>`");
         expect(code).toContain("template_not_prepared");
         expect(code).not.toContain("binding_in_comment");

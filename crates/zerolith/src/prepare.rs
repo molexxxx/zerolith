@@ -303,7 +303,7 @@ pub fn prepare_source(source: &str, source_type: SourceType) -> Result<String, T
             .collect();
         hoisted.push_str(&format!(
             "const {name} = /*#__PURE__*/{PREPARED_BINDING}({}, {}, {});",
-            serde_json::to_string(strings).unwrap_or_else(|_| "[]".to_string()),
+            serde_json::to_string(&vec![""; strings.len()]).unwrap_or_else(|_| "[]".to_string()),
             json(&scanned.markup),
             serde_json::to_string(&table).unwrap_or_else(|_| "[]".to_string())
         ));
@@ -406,7 +406,7 @@ mod tests {
         assert!(out.starts_with(
             "import { prepared as __zl_prepared } from \"zerolith/internal\";import { html } from \"zerolith\";\n"
         ));
-        assert!(out.contains("const __zl_t0 = /*#__PURE__*/__zl_prepared([\"<p class=\\\"\",\"\\\">\",\"</p>\"], \"<p zl$0><!--zl$--></p>\", [[1,\"class\",[\"\",\"\"]],[0,\"\",[]]]);"));
+        assert!(out.contains("const __zl_t0 = /*#__PURE__*/__zl_prepared([\"\",\"\",\"\"], \"<p zl$0><!--zl$--></p>\", [[1,\"class\",[\"\",\"\"]],[0,\"\",[]]]);"));
         assert!(out.contains("export const view = (cls, name) => html(__zl_t0, cls, name);"));
     }
 
@@ -435,7 +435,7 @@ mod tests {
         assert_eq!(
             top.lines().nth(1),
             Some(
-                "const __zl_t0 = /*#__PURE__*/__zl_prepared([\"<p></p>\"], \"<p></p>\", []);const __zl_v0 = /*#__PURE__*/html(__zl_t0);render((__zl_v0), \"#app\");"
+                "const __zl_t0 = /*#__PURE__*/__zl_prepared([\"\"], \"<p></p>\", []);const __zl_v0 = /*#__PURE__*/html(__zl_t0);render((__zl_v0), \"#app\");"
             )
         );
         assert_eq!(
