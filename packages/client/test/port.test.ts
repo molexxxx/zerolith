@@ -1,6 +1,7 @@
 import { getEventListeners } from "node:events";
 import { describe, expect, it, vi } from "vitest";
-import { ProblemError, createClient } from "@zerolith/client";
+import { ZerolithError } from "zerolith";
+import { type ClientOptions, type HttpClient, ProblemError, createClient, createHttpClient } from "@zerolith/client";
 import { type PortLike, portTransport, servePort } from "@zerolith/client/port";
 import { type Api, routes } from "./fixtures/notes.api.ts";
 
@@ -8,6 +9,14 @@ function pair(): { client: MessagePort; server: MessagePort; close(): void }
 {
     const channel = new MessageChannel();
     return { client: channel.port1, server: channel.port2, close: () => { channel.port1.close(); channel.port2.close(); } };
+}
+
+/** A plain client on `app://notes` whose requests `handler` answers across a message channel. */
+function served(handler: (request: Request) => Response | Promise<Response>, options: ClientOptions = {}): { http: HttpClient; close(): void }
+{
+    const { client, server, close } = pair();
+    servePort(server, handler);
+    return { http: createHttpClient({ baseUrl: "app://notes", transport: portTransport(client), ...options }), close };
 }
 
 describe("portTransport and servePort", () =>
@@ -334,6 +343,170 @@ describe("portTransport and servePort", () =>
         {
             close();
             vi.unstubAllGlobals();
+        }
+    });
+});
+
+describe("createHttpClient over a message port", () =>
+{
+    it("carries call, send, and query, and a problem crosses as a ProblemError", async () =>
+    {
+        const { http, close } = served(async (request) =>
+        {
+            const url = new URL(request.url);
+            if (request.method === "POST")
+            {
+                const body = await request.json() as { title: string };
+                return Response.json({ id: "9", title: body.title }, { status: 201, headers: { location: "app://notes/notes/9" } });
+            }
+            if (url.pathname === "/notes/missing")
+            {
+                return new Response(JSON.stringify({ title: "No such note", status: 404 }), { status: 404, headers: { "content-type": "application/problem+json" } });
+            }
+            if (url.pathname === "/notes/1")
+            {
+                return Response.json({ id: "1", title: "Routing" });
+            }
+            return Response.json({ items: [url.searchParams.get("q")] });
+        });
+        try
+        {
+            await expect(http.call("/notes/{id}", { params: { id: "1" } })).resolves.toEqual({ id: "1", title: "Routing" });
+            const created = await http.send("/notes", { method: "post", body: { title: "Ported" } });
+            expect(created.status).toBe(201);
+            expect(created.headers.get("location")).toBe("app://notes/notes/9");
+            await expect(created.json()).resolves.toEqual({ id: "9", title: "Ported" });
+            const results = http.query<{ items: string[] }>("/notes", () => ({ query: { q: "rout" } }));
+            await vi.waitFor(() => expect(results.get()).toEqual({ items: ["rout"] }));
+            const missing = await http.call("/notes/{id}", { params: { id: "missing" } }).catch((error: unknown) => error);
+            expect(missing).toBeInstanceOf(ProblemError);
+            expect((missing as ProblemError).problem).toEqual({ status: 404, title: "No such note" });
+        }
+        finally
+        {
+            close();
+        }
+    });
+
+    it("times out a handler that does not answer with request_timed_out, and drops its late answer", async () =>
+    {
+        let release: (() => void) | undefined;
+        const { http, close } = served(async (request) =>
+        {
+            if (request.url.endsWith("/slow"))
+            {
+                await new Promise<void>((resolve) =>
+                {
+                    release = resolve;
+                });
+                return Response.json({ late: true });
+            }
+            return Response.json({ next: true });
+        }, { timeout: 30 });
+        try
+        {
+            const failure = await http.call("/slow").catch((error: unknown) => error);
+            expect(failure).toBeInstanceOf(ZerolithError);
+            expect((failure as ZerolithError).diagnostic).toMatchObject({ code: "request_timed_out", args: { method: "GET", ms: 30 } });
+            await vi.waitFor(() => expect(release).toBeDefined());
+            release?.();
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            await expect(http.call("/next")).resolves.toEqual({ next: true });
+        }
+        finally
+        {
+            close();
+        }
+    });
+
+    it("rejects a call at once with the reason its signal aborts with", async () =>
+    {
+        const { http, close } = served(() => new Promise<Response>(() => undefined));
+        try
+        {
+            const caller = new AbortController();
+            const reason = new Error("left the page");
+            const pending = http.call("/notes", {}, { signal: caller.signal });
+            caller.abort(reason);
+            await expect(pending).rejects.toBe(reason);
+        }
+        finally
+        {
+            close();
+        }
+    });
+
+    it("hands the handler a Request with fetch's default settings, since a call's settings do not cross the port", async () =>
+    {
+        const seen: Request[] = [];
+        const { http, close } = served((request) =>
+        {
+            seen.push(request);
+            return Response.json({});
+        });
+        try
+        {
+            await http.call("/notes", {}, { credentials: "include", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer", keepalive: true });
+            const [request] = seen;
+            expect([request?.credentials, request?.cache, request?.redirect, request?.referrerPolicy, request?.keepalive]).toEqual(["same-origin", "default", "follow", "", false]);
+        }
+        finally
+        {
+            close();
+        }
+    });
+
+    it("sends under an app:// base and refuses another host's link as outside, before the port", async () =>
+    {
+        let answered = 0;
+        const { http, close } = served(() =>
+        {
+            answered++;
+            return Response.json({ ok: true });
+        });
+        try
+        {
+            await expect(http.call("app://notes/x")).resolves.toEqual({ ok: true });
+            const refused = await http.call("app://evil/x").catch((error: unknown) => error);
+            expect(refused).toBeInstanceOf(ZerolithError);
+            expect((refused as ZerolithError).diagnostic).toMatchObject({ code: "request_path_invalid", args: { reason: "outside" } });
+            expect(answered).toBe(1);
+        }
+        finally
+        {
+            close();
+        }
+    });
+
+    it("releases the transport's abort listener on every answer, and a call with a timeout leaves none on a long-lived signal", async () =>
+    {
+        const { client, server, close } = pair();
+        servePort(server, () => Response.json({ ok: true }));
+        const port = portTransport(client);
+        const sent: Request[] = [];
+        const transport = (request: Request): Promise<Response> =>
+        {
+            sent.push(request);
+            return port(request);
+        };
+        try
+        {
+            const plain = createHttpClient({ baseUrl: "app://notes", transport });
+            const timed = createHttpClient({ baseUrl: "app://notes", transport, timeout: 60_000 });
+            const shared = new AbortController();
+            const long = new AbortController();
+            for (let index = 0; index < 100; index++)
+            {
+                await plain.call("/notes", {}, { signal: shared.signal });
+                await timed.call("/notes", {}, { signal: long.signal });
+            }
+            expect(sent).toHaveLength(200);
+            expect(sent.filter((request) => getEventListeners(request.signal, "abort").length > 0)).toHaveLength(0);
+            expect(getEventListeners(long.signal, "abort")).toHaveLength(0);
+        }
+        finally
+        {
+            close();
         }
     });
 });
