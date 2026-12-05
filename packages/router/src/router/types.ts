@@ -170,6 +170,16 @@ export interface RouterOptions
      * Defaults to `"/"`; a relative base such as `"./"` counts as `"/"`.
      */
     base?: string;
+    /**
+     * Routes by the path after the `#`, as `/#/notes/1`, for a host that
+     * serves no `index.html` at every path. `href()` returns `#/notes/1`,
+     * `navigate()` takes a path with the `#` or without it, the router
+     * follows links whose address is the page's own with a hash that starts
+     * with `/`, and `url` is the URL the hash names, so its `pathname` and
+     * `searchParams` read as without it. `base` is not needed, since the page
+     * keeps its own address. Defaults to false.
+     */
+    hash?: boolean;
 }
 
 /** The router returned by `createRouter`, typed by its route table. */
@@ -177,7 +187,7 @@ export interface Router<T extends RouteTable>
 {
     /** The current match, or undefined when nothing matched (the fallback renders). */
     readonly current: ReadableSignal<Match<T> | undefined>;
-    /** The current URL. */
+    /** The current URL; with `hash`, the URL the hash names. */
     readonly url: ReadableSignal<URL>;
     /** True while a navigation is loading. */
     readonly pending: ReadableSignal<boolean>;
@@ -195,6 +205,22 @@ export interface Router<T extends RouteTable>
      * browser, through `location.assign`, or `location.replace` with `replace`.
      */
     navigate(to: string, options?: { replace?: boolean; reload?: boolean; shallow?: boolean }): Promise<void>;
+    /**
+     * Asks `check` before each navigation that would leave the page shown, by
+     * a link, `navigate()`, or back and forward: it answers true to let the
+     * navigation go, and false, or a promise of false, to hold it, as for
+     * unsaved changes. A held back or forward returns the browser to the
+     * entry it left, and a held `navigate()` resolves with the page as it
+     * was. A navigation that keeps the page, to its own URL, a hash on it, or
+     * a shallow one, is not asked about. `check` is also called with no URL
+     * as the tab closes or reloads, where any answer but true holds it
+     * through the browser's own prompt, since a page cannot wait for a
+     * promise then, so a check that opens a dialog of its own answers
+     * without it when `to` is undefined. Returns the function that stops asking; a guard made
+     * while a component or an effect runs stops when it is disposed. A check
+     * that throws holds the navigation, and its error goes to `onError`.
+     */
+    guard(check: (to: URL | undefined) => boolean | Promise<boolean>): () => void;
     /** A signal that is true while the URL is at `path` or below it; `exact` requires equality. */
     matches(path: string, options?: { exact?: boolean }): ReadableSignal<boolean>;
     /** Renders the current route, used as `${router.outlet()}`. */

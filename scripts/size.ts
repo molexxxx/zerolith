@@ -31,7 +31,7 @@ if (buildless.gzip > BUILDLESS_BUDGET_GZIP_BYTES)
 }
 
 const exampleRoot = fileURLToPath(new URL("../examples/tasks/", import.meta.url));
-const EXAMPLE_BUDGET_GZIP_BYTES = 24576;
+const EXAMPLE_BUDGET_GZIP_BYTES = 25088;
 
 /** Builds the tasks example for production and sums the compressed size of its JavaScript. */
 async function exampleSize(): Promise<{ chunks: number; gzip: number; brotli: number }>

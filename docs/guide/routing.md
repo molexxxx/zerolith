@@ -76,6 +76,7 @@ Every page renders inside an owner of its own, so its signals, effects, and `onD
 | `failed` | Nothing renders | Renders in place of a page whose view throws as a navigation shows it, given the error and the URL |
 | `head` | None | The title and description every page starts from, as an object or a function of the URL and the matched route's name; see [Head metadata](#head-metadata) |
 | `base` | `"/"` | The path the application is served under; see [Under a base path](#under-a-base-path) |
+| `hash` | `false` | Routes by the path after the `#`, for a host with no fallback to `index.html`; see [Without a server fallback](#without-a-server-fallback) |
 | `onError` | `navigate` rejects | Receives the error and the URL when a loader, a lazy import, or a route's `head` throws, which leaves the page as it was, or when the new page throws as it renders, after the URL changed, which leaves the outlet empty or shows `failed` |
 | `scroll` | `true` | `false` leaves scrolling to the application |
 | `focus` | None | A selector for the element that takes keyboard focus after each navigation to another page, such as `"h1"`, as the starter sets it, so keyboard and screen reader users stay with the page when the link they pressed goes away. The first match in the document takes it, so a layout with the same element above the outlet needs a selector only the page matches, such as `"main h1"`, and one the browser cannot parse throws from `createRouter`. The scroll position does not move, and an element that cannot take focus gets `tabindex="-1"`. The first page of a load, a shallow navigation, and a URL with a hash leave focus where it is |
@@ -100,6 +101,7 @@ Every page renders inside an owner of its own, so its signals, effects, and `onD
 | `outlet()` | The current page as a view, for the layout to place |
 | `href(name, params)` | The path of a named route, with the base and the parameters encoded; a misspelled name or a missing parameter fails to type-check, and a name the table does not hold throws `route_name_unknown`, so a JavaScript project cannot ship a link to the home page in its place |
 | `navigate(to, { replace, reload, shallow })` | Goes to a path or URL after the route's loader, and resolves once the page has changed; `replace` replaces the history entry instead of adding one, `reload` runs the loader and renders the page again even for the URL shown, as after a form's redirect back to the page, and `shallow` keeps the page shown when the path is its own, whatever the query. A URL on another origin is left to the browser, through `location.assign`, or `location.replace` with `replace` |
+| `guard(check)` | Asks `check` before each navigation that would leave the page shown, and holds the navigation while it answers false; see [Holding a navigation](#holding-a-navigation) |
 | `matches(path, { exact })` | A signal, true while the URL is at `path` or below it, segment by segment, so `/notes` covers `/notes/7` and not `/notesy`; `exact` requires the path itself |
 | `current` | A signal of the current match, with its `name`, `params`, `url`, and `data`, or `undefined` while the fallback shows |
 | `url` | A signal of the current URL |
@@ -124,6 +126,23 @@ A navigation whose loader fails calls `onError` with the error and the URL; with
 
 A page that throws as it renders fails the navigation after the URL changed: the outlet shows nothing at the new URL, under the new page's head, rather than keeping the page before under a URL it does not match. `failed` gives the outlet something to show instead, such as a message and a link home, and receives the error and the URL; the navigation still fails with the error, so `onError` can report it. On the server a view renders inside `renderToString`, outside any navigation, so a throw there reaches its caller. The route's `head` runs before the URL changes, so one that throws fails the navigation the same way and leaves the page as it was. A navigation that a newer one replaces before it commits is canceled rather than failed: its loader's `abort` signal fires as the newer one starts, wherever it goes, and `onError` is not called for it.
 
+## Holding a navigation
+
+A page with work the reader has not saved asks before they leave it. `router.guard(check)` asks `check` before each navigation that would leave the page shown: true lets it go, and false, or a promise of false for a dialog of your own, holds it.
+
+@include packages/router/test/examples/guard.example.browser.test.ts#guard
+
+What a guard covers:
+
+| Navigation | With a check that answers false |
+| --- | --- |
+| A link, or `navigate()` | Held; `navigate()` resolves with the page as it was |
+| Back or forward | Held, and the browser returns to the entry it left |
+| Closing or reloading the tab | Held through the browser's own prompt, while the check, called with no URL, answers anything but true; a check that opens a dialog of its own answers without it then, since the page cannot wait for it |
+| To the page's own URL, a hash on it, or a shallow navigation | Not asked, since the page stays |
+
+A guard made while a component runs stops when the component goes, as the editor's does when the page changes, and `guard` returns a function that stops it sooner. A check that throws holds the navigation and gives its error to `onError`. The router listens for the tab closing only while a guard is kept, since that listener keeps some browsers from caching the page for back and forward.
+
 ## Under a base path
 
 An application served under a path, such as `/app/`, passes it as `base`; `import.meta.env.BASE_URL` carries the base `zerolith dev`, `zerolith build`, and Vite were given, so one line follows all of them:
@@ -133,6 +152,20 @@ const router = createRouter(() => routes, { base: import.meta.env.BASE_URL });
 ```
 
 Route paths stay relative to the base: `"/notes/:id"` matches `/app/notes/7`, and `href("note", { id: "7" })` returns `/app/notes/7`. `navigate` and `matches` take a path with the base or without it, so `navigate("/notes/8")` and `navigate("/app/notes/8")` go to the same place. A URL outside the base renders the fallback, and a link outside it is left to the browser, so the rest of the site keeps working around the application. [Building and serving](deploying.md) covers setting the base for the build and the server.
+
+## Without a server fallback
+
+A host that serves `index.html` only at the root, and not at every path, loses the page on a reload at `/notes/7`. With `hash: true` the router keeps the path after the `#`, as `/#/notes/7`, so every address loads `index.html`:
+
+@include packages/router/test/examples/guard.example.browser.test.ts#hash
+
+In hash mode:
+
+- `href()` returns `#/notes/7`, and `navigate()` takes a path with the `#` or without it.
+- The router follows a link whose address is the page's own with a hash that starts with `/`; a hash such as `#comments` is left to the browser.
+- `url` is the URL the hash names, so its `pathname` and `searchParams` read as they do without it.
+- `base` is not needed, since the page keeps its own address, and a page opened from a file routes the same way.
+- `navigate()` hands an address outside the page, another file on the host included, to the browser.
 
 ## Head metadata
 

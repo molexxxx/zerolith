@@ -81,6 +81,7 @@ interface Router<T extends RouteTable>
     readonly ready: Promise<void>
     href<N extends keyof T & string>(name: N, ...args: HrefArgs<T[N]["path"]>): string
     navigate(to: string, options?: { replace?: boolean; reload?: boolean; shallow?: boolean }): Promise<void>
+    guard(check: (to: URL | undefined) => boolean | Promise<boolean>): () => void
     matches(path: string, options?: { exact?: boolean }): ReadableSignal<boolean>
     outlet(): View
     dispose(): void
@@ -97,6 +98,7 @@ interface RouterOptions
     window?: Window | null
     observe?: (event: NavigationEvent) => void
     base?: string
+    hash?: boolean
 }
 
 type DataOf<R> = R extends RouteDefinition<infer _Path, infer Data> ? Data : unknown

@@ -6,7 +6,7 @@
  * and the router's errors in routes.ts, the embedded state in state.ts,
  * head merging in head.ts, and path helpers in paths.ts.
  */
-import { type ReadableSignal, type View, batch, computed, each, signal, untracked } from "zerolith";
+import { type ReadableSignal, type View, batch, computed, each, hasOwner, onDispose, signal, untracked } from "zerolith";
 import { type Pattern, build, compile, match } from "./match.js";
 import { headOf } from "./router/head.js";
 import { decoded, normalizeBase, withoutTrailingSlash } from "./router/paths.js";
@@ -31,6 +31,18 @@ interface Resolved
     match: Match | undefined;
     view: RouteView<unknown, unknown> | undefined;
     compiled: Compiled | undefined;
+}
+
+/** The origin an application URL is read against in hash mode: the page's own, or a stand-in for a page whose origin is opaque, as one opened from a file. */
+function originOf(at: URL): string
+{
+    return at.origin === "null" ? "http://localhost" : at.origin;
+}
+
+/** An application URL in hash mode for a path that starts with `/`, joined to the origin as text so that `//host`, or a backslash after the first `/`, stays a path. */
+function pathUrl(path: string, at: URL): URL
+{
+    return new URL(originOf(at) + path);
 }
 
 /**
@@ -66,7 +78,21 @@ export function createRouter<const T extends RouteTable>(routes: T | (() => T), 
         table();
     }
 
-    const initial = win === undefined ? new URL("http://localhost/") : new URL(win.location.href);
+    const hash = options.hash === true;
+    /** The URL a location shows the application: the location itself, or in hash mode the path, query, and hash after its `#`, read against its origin. */
+    const routed = (location: string): URL =>
+    {
+        const at = new URL(location);
+        if (!hash)
+        {
+            return at;
+        }
+        const inner = at.hash.slice(1);
+        return pathUrl(inner.startsWith("/") ? inner : `/${inner === "" ? "" : `#${inner}`}`, at);
+    };
+    /** The address that shows an application URL: the URL itself, or in hash mode the page's own address with the path, query, and hash after a `#`. */
+    const located = (target: URL): string => (hash && win !== undefined ? `${win.location.href.split("#")[0] ?? ""}#${target.pathname}${target.search}${target.hash}` : target.href);
+    const initial = win === undefined ? new URL("http://localhost/") : routed(win.location.href);
     const url = signal<URL>(initial, { equals: (a, b) => a.href === b.href });
     const current = signal<Match | undefined>(undefined);
     const pending = signal(false);
@@ -76,6 +102,8 @@ export function createRouter<const T extends RouteTable>(routes: T | (() => T), 
     let generation = 0;
     /** Where the entry shown stands among the entries the router wrote, kept in each entry's state, so a back or forward that fails can return by the distance it moved. */
     let position = 0;
+    /** Where the entry of the page shown stands, which a held back or forward returns to however far the browser has moved since. */
+    let shownAt = 0;
     let settleReady: { resolve: () => void; reject: (error: unknown) => void } | undefined;
     const ready = new Promise<void>((resolve, reject) =>
     {
@@ -132,14 +160,14 @@ export function createRouter<const T extends RouteTable>(routes: T | (() => T), 
         clearTimeout(scrollPause);
         scrollPause = setTimeout(() =>
         {
-            if (!pending.get())
+            if (!pending.get() && questions === 0)
             {
                 saveScroll();
             }
         }, 200);
     };
 
-    const base = normalizeBase(options.base);
+    const base = hash ? "/" : normalizeBase(options.base);
     const bare = base.slice(0, -1);
     /** The path within the application for a URL path, or undefined when it lies outside the base. */
     const local = (pathname: string): string | undefined =>
@@ -342,6 +370,63 @@ export function createRouter<const T extends RouteTable>(routes: T | (() => T), 
         settleReady = undefined;
     };
 
+    /** The checks `guard` keeps, one entry for each call, so the same function kept twice is asked twice and removed once at a time. */
+    const guards = new Set<{ check: (to: URL | undefined) => boolean | Promise<boolean> }>();
+    /** Counts the times the guards were asked, and each back or forward, so an answer that comes after either goes unused. */
+    let asking = 0;
+    /** How many questions to the guards are waiting for an answer, during which no scroll position is saved, as during a navigation. */
+    let questions = 0;
+    let disposed = false;
+    /** Whether the guards let a navigation to `to` go: each is asked in turn, and the first that answers false, or a promise of false, holds it. */
+    const allowed = async (to: URL): Promise<boolean> =>
+    {
+        for (const entry of Array.from(guards))
+        {
+            if (guards.has(entry) && !(await entry.check(to)))
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+    /** Holds the tab closing or reloading, through the browser's own prompt, while a guard answers anything but true: a page cannot wait for a promise as it unloads. Chrome and Edge before 119 show the prompt for `returnValue`, later ones for `preventDefault()`. */
+    const onBeforeUnload = (event: BeforeUnloadEvent): void =>
+    {
+        for (const { check } of Array.from(guards))
+        {
+            let answer: boolean | Promise<boolean>;
+            try
+            {
+                answer = check(undefined);
+            }
+            catch (error)
+            {
+                answer = false;
+                if (options.onError === undefined)
+                {
+                    queueMicrotask(() =>
+                    {
+                        throw error;
+                    });
+                }
+                else
+                {
+                    options.onError(error, url.get());
+                }
+            }
+            if (answer instanceof Promise)
+            {
+                answer.catch(() => undefined);
+            }
+            if (answer !== true)
+            {
+                event.preventDefault();
+                event.returnValue = true;
+                return;
+            }
+        }
+    };
+
     /**
      * Runs one navigation: aborts the loader of the one before it, resolves
      * the route and its head before the URL changes, then commits. A failure
@@ -353,11 +438,61 @@ export function createRouter<const T extends RouteTable>(routes: T | (() => T), 
      */
     const go = async (target: URL, mode: "push" | "replace" | "pop", restored?: number, first = false, reload = false, moved = 0, shallow = false): Promise<void> =>
     {
+        const shown = url.get();
+        const keeps = committed && !reload && target.pathname === shown.pathname && (shallow || target.search === shown.search);
+        if (guards.size > 0 && !first && !keeps)
+        {
+            const before = generation;
+            const ask = ++asking;
+            let agreed: boolean;
+            let thrown: { error: unknown } | undefined;
+            questions++;
+            try
+            {
+                agreed = await allowed(target);
+            }
+            catch (error)
+            {
+                agreed = false;
+                thrown = { error };
+            }
+            finally
+            {
+                questions--;
+            }
+            if (ask !== asking || generation !== before)
+            {
+                return;
+            }
+            if (!agreed)
+            {
+                if (mode === "pop" && win !== undefined && position !== shownAt)
+                {
+                    const distance = position - shownAt;
+                    position = shownAt;
+                    win.history.go(-distance);
+                }
+                if (thrown !== undefined)
+                {
+                    const run = ++generation;
+                    controller?.abort();
+                    controller = undefined;
+                    pending.set(false);
+                    options.observe?.({ type: "start", id: run, url: target, mode });
+                    options.observe?.({ type: "error", id: run, url: target, mode, error: thrown.error });
+                    if (options.onError === undefined)
+                    {
+                        throw thrown.error;
+                    }
+                    options.onError(thrown.error, target);
+                }
+                return;
+            }
+        }
         const run = ++generation;
         controller?.abort();
         controller = undefined;
-        const shown = url.get();
-        if (committed && !reload && target.pathname === shown.pathname && (shallow || target.search === shown.search))
+        if (keeps)
         {
             pending.set(false);
             options.observe?.({ type: "start", id: run, url: target, mode });
@@ -366,13 +501,14 @@ export function createRouter<const T extends RouteTable>(routes: T | (() => T), 
                 clearTimeout(scrollPause);
                 saveScroll();
                 position++;
-                win.history.pushState({ position, page: pageKey, scroll: win.scrollY }, "", target.href);
+                win.history.pushState({ position, page: pageKey, scroll: win.scrollY }, "", located(target));
             }
             else if (win !== undefined && mode === "replace")
             {
-                win.history.replaceState({ ...entryState(), position, page: pageKey }, "", target.href);
+                win.history.replaceState({ ...entryState(), position, page: pageKey }, "", located(target));
             }
             url.set(target);
+            shownAt = position;
             scrollTo(target, mode === "pop" && target.hash === "" ? restored : undefined, !shallow);
             options.observe?.({ type: "commit", id: run, url: target, mode, name: current.get()?.name });
             return;
@@ -430,11 +566,11 @@ export function createRouter<const T extends RouteTable>(routes: T | (() => T), 
                     clearTimeout(scrollPause);
                     saveScroll();
                     position++;
-                    win.history.pushState({ position, page: key }, "", target.href);
+                    win.history.pushState({ position, page: key }, "", located(target));
                 }
                 else
                 {
-                    win.history.replaceState({ ...entryState(), position, page: key }, "", target.href);
+                    win.history.replaceState({ ...entryState(), position, page: key }, "", located(target));
                 }
             }
         }
@@ -449,9 +585,11 @@ export function createRouter<const T extends RouteTable>(routes: T | (() => T), 
         }
         catch (error)
         {
+            shownAt = position;
             failed(error, false);
             return;
         }
+        shownAt = position;
         options.observe?.({ type: "commit", id: run, url: target, mode, name: resolved.match?.name });
     };
 
@@ -473,6 +611,17 @@ export function createRouter<const T extends RouteTable>(routes: T | (() => T), 
             return;
         }
         const target = new URL(anchor.href, win.location.href);
+        if (hash)
+        {
+            if (target.origin !== win.location.origin || target.pathname !== win.location.pathname || target.search !== win.location.search || !target.hash.startsWith("#/"))
+            {
+                return;
+            }
+            event.preventDefault();
+            const app = routed(target.href);
+            void go(app, app.href === url.get().href ? "replace" : "push");
+            return;
+        }
         if (target.origin !== win.location.origin || local(target.pathname) === undefined)
         {
             return;
@@ -501,16 +650,32 @@ export function createRouter<const T extends RouteTable>(routes: T | (() => T), 
             return;
         }
         clearTimeout(scrollPause);
-        const target = new URL(win.location.href);
-        const restored = savedScroll();
+        asking++;
         const landed: unknown = win.history.state?.position;
-        const moved = typeof landed === "number" ? landed - position : 0;
+        const placed = typeof landed === "number" ? landed : hash ? shownAt + 1 : position;
+        if (typeof landed !== "number" && hash)
+        {
+            win.history.replaceState({ ...entryState(), position: placed }, "");
+        }
+        const moved = placed - position;
         position += moved;
+        if (hash && !win.location.hash.startsWith("#/"))
+        {
+            const jump = new URL(url.get().href);
+            jump.hash = win.location.hash;
+            win.history.replaceState({ ...entryState(), page: pageKey }, "", located(jump));
+            shownAt = position;
+            url.set(jump);
+            return;
+        }
+        const target = routed(win.location.href);
+        const restored = savedScroll();
         const shown = url.get();
         const ownEntry = pageKey !== undefined && win.history.state?.page === pageKey;
         if (!pending.get() && target.pathname === shown.pathname && (target.search === shown.search || ownEntry))
         {
             url.set(target);
+            shownAt = position;
             scrollTo(target, target.hash === "" ? restored : undefined, false);
             return;
         }
@@ -539,6 +704,7 @@ export function createRouter<const T extends RouteTable>(routes: T | (() => T), 
     {
         const state: unknown = win.history.state?.position;
         position = typeof state === "number" ? state : 0;
+        shownAt = position;
         const start = (): void =>
         {
             if (generation === 0)
@@ -613,12 +779,46 @@ export function createRouter<const T extends RouteTable>(routes: T | (() => T), 
             {
                 throw unknownRoute(name);
             }
-            return bare + build(entry.route.path, (args[0] ?? {}) as Record<string, string>);
+            return (hash ? "#" : bare) + build(entry.route.path, (args[0] ?? {}) as Record<string, string>);
         },
         navigate(to, navigation = {})
         {
-            const target = toUrl(within(to));
-            if (win !== undefined && target.origin !== win.location.origin)
+            let target: URL;
+            let elsewhere = false;
+            if (hash)
+            {
+                let absolute: URL | undefined;
+                try
+                {
+                    absolute = new URL(to);
+                }
+                catch
+                {
+                    absolute = undefined;
+                }
+                const page = win === undefined ? undefined : new URL(win.location.href);
+                elsewhere = absolute !== undefined && page !== undefined && (absolute.origin !== page.origin || absolute.pathname !== page.pathname || absolute.search !== page.search);
+                if (absolute !== undefined)
+                {
+                    target = elsewhere ? absolute : routed(absolute.href);
+                }
+                else if (to.startsWith("#") && !to.startsWith("#/"))
+                {
+                    target = new URL(url.get().href);
+                    target.hash = to;
+                }
+                else
+                {
+                    const path = to.startsWith("#") ? to.slice(1) : to;
+                    target = path.startsWith("/") ? pathUrl(path, url.get()) : new URL(path, url.get().href);
+                }
+            }
+            else
+            {
+                target = toUrl(within(to));
+                elsewhere = win !== undefined && target.origin !== win.location.origin;
+            }
+            if (win !== undefined && elsewhere)
             {
                 if (navigation.replace === true)
                 {
@@ -632,9 +832,35 @@ export function createRouter<const T extends RouteTable>(routes: T | (() => T), 
             }
             return untracked(() => go(target, navigation.replace === true ? "replace" : "push", undefined, false, navigation.reload === true, 0, navigation.shallow === true));
         },
+        guard(check)
+        {
+            if (disposed)
+            {
+                return () => undefined;
+            }
+            const entry = { check };
+            guards.add(entry);
+            if (guards.size === 1)
+            {
+                win?.addEventListener("beforeunload", onBeforeUnload);
+            }
+            const stop = (): void =>
+            {
+                if (guards.delete(entry) && guards.size === 0)
+                {
+                    win?.removeEventListener("beforeunload", onBeforeUnload);
+                }
+            };
+            if (hasOwner())
+            {
+                onDispose(stop);
+            }
+            return stop;
+        },
         matches(path, matching = {})
         {
-            const full = withoutTrailingSlash(within(path.split(/[?#]/)[0] ?? path));
+            const own = hash && path.startsWith("#") ? path.slice(1) : path;
+            const full = withoutTrailingSlash(within(own.split(/[?#]/)[0] ?? own));
             return computed(() =>
             {
                 const pathname = withoutTrailingSlash(url.get().pathname);
@@ -647,6 +873,7 @@ export function createRouter<const T extends RouteTable>(routes: T | (() => T), 
         },
         dispose()
         {
+            disposed = true;
             generation++;
             controller?.abort();
             pending.set(false);
@@ -655,6 +882,8 @@ export function createRouter<const T extends RouteTable>(routes: T | (() => T), 
                 win.document.removeEventListener("click", onClick);
                 win.removeEventListener("popstate", onPopState);
                 win.removeEventListener("scroll", onScroll);
+                win.removeEventListener("beforeunload", onBeforeUnload);
+                guards.clear();
                 clearTimeout(scrollPause);
             }
         }
